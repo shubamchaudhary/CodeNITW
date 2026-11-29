@@ -26,6 +26,18 @@ export const WEB_BASICS = [
 export const WEB_BASICS_PATHS = WEB_BASICS.filter((t) => t.group === "web").map((t) => t.path);
 export const PYTHON_BASICS_PATHS = WEB_BASICS.filter((t) => t.group === "python").map((t) => t.path);
 
+// The reader and Library share both the module URLs and the parsed bank.
+const banks = new Map();
+export function loadBank(tech) {
+  if (!banks.has(tech.key)) {
+    const bank = tech.load().then(({ default: text }) => parseQuestionBank(text).map((mod, i) => ({
+      ...mod, index: i + 1, slug: mod.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), tech,
+    }))).catch(error => { banks.delete(tech.key); throw error; });
+    banks.set(tech.key, bank);
+  }
+  return banks.get(tech.key);
+}
+
 // What the evidence behind the "asked" counts is, per group (null: none).
 // (scripts/data/pythonInterviewEvidence.md says how the Python counts were made.)
 export const ASKED_SOURCE = {

@@ -69,7 +69,7 @@ export default function ResizableSide({ footerHeight, prefKey, className = "", c
       }`}
       style={{ width: closed ? 14 : width }}
     >
-      <div className="sticky top-0" style={{ height: `calc(100dvh - ${footerHeight}px)` }}>
+      <div className="sticky" style={{ top: "var(--library-top-offset, 0px)", height: `calc(100dvh - ${footerHeight}px - var(--library-top-offset, 0px))` }}>
         {/* Full height, so the topic list inside gets a bounded height and
             scrolls on its own (without it the list grew past the window and
             was clipped). The panel runs flush to the top, left and bottom, set

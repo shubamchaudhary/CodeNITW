@@ -12,7 +12,7 @@ import { FiBookOpen } from "react-icons/fi";
 import ProgressStrip, { FullScreenButton } from "../../components/ProgressStrip";
 import useIsDark from "../../hooks/useIsDark";
 import { KEYS, loadJSON, saveJSON, setSourceComplete, subscribe } from "../../Data/planStore";
-import { WEB_BASICS, ASKED_SOURCE, parseQuestionBank } from "../../Data/WebBasics";
+import { WEB_BASICS, ASKED_SOURCE, loadBank } from "../../Data/WebBasics";
 import { buildTextIndex, anchorFromRange, locate, rangeFor, caretFromPoint, paintRanges, canPaintHighlights } from "../Notes/noteAnchors";
 
 // The Python exercises' editor and runner, fetched with the first exercise.
@@ -45,19 +45,6 @@ const COLORS = [
   { key: "blue", swatch: "#60a5fa", label: "Blue" },
   { key: "pink", swatch: "#f472b6", label: "Pink" },
 ];
-
-const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-
-// Parsed banks, kept for the life of the tab: switching banks never reloads.
-const banks = {};
-function loadBank(tech) {
-  if (!banks[tech.key]) {
-    banks[tech.key] = tech.load().then((m) =>
-      parseQuestionBank(m.default).map((mod, i) => ({ ...mod, index: i + 1, slug: slug(mod.title), tech }))
-    );
-  }
-  return banks[tech.key];
-}
 
 // Every bank of the group, loaded together the first time the page opens, so
 // moving from JavaScript to React is instant.
@@ -826,7 +813,7 @@ function ReadingProgress({ articleRef, nDone, total, title, immersive, onToggleI
   // On small screens it stacks under the sticky module picker; in full screen
   // it's the only bar, so it carries the title.
   return (
-    <ProgressStrip pct={pct} label={immersive ? title : null} className={immersive ? "top-0" : "top-[57px] lg:top-0"}>
+    <ProgressStrip pct={pct} label={immersive ? title : null} className={immersive ? "top-0" : "top-[57px]"}>
       <span className="shrink-0 text-[12px] font-semibold tabular-nums text-fg-subtle">
         {nDone}/{total} done
       </span>

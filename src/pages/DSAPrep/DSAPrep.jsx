@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useDeferredValue } from "react";
+import { useLocation } from "react-router-dom";
+import { FiSearch, FiX } from "react-icons/fi";
 import PageSkeleton from "../../components/PageSkeleton";
 import { motion, AnimatePresence } from "framer-motion";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
@@ -40,10 +42,15 @@ const ROW = GLASS_PANEL;
 // One accent per topic card, cycled — the coloured dot + progress bar that give
 // the board its rhythm (borrowed from the kanban-style reference).
 const ACCENTS = [{ dot: "", ring: "", halo: "", bar: "" }];
+const searchName = (value) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 const DSAPrep = () => {
   const mobile = useMobileLayout();
+  const location = useLocation();
+  const linkedTopic = new URLSearchParams(location.search).get("topic");
+  const pendingJump = useRef(null);
   const listRef = useRef(null);
+  const searchRef = useRef(null);
   // Already known when the page is opened after the app has loaded.
   const [authReady, setAuthReady] = useState(() => getAuthState() !== "unknown");
   // Priorities (P0/P1/…) are the owner's own research, shown to no one else.
@@ -87,6 +94,27 @@ const DSAPrep = () => {
   const [starred, setStarred] = useState(() => loadJSON(KEYS.DSA_STARRED, {}));
   const [selectedTopic, setSelectedTopic] = useState(null);
   const [filter, setFilter] = useState("ALL");
+  const [query, setQuery] = useState("");
+  const nameQuery = useDeferredValue(searchName(query));
+  const [collapsedMatches, setCollapsedMatches] = useState([]);
+  const changeQuery = (value) => {
+    setQuery(value);
+    setCollapsedMatches([]);
+  };
+  useLayoutEffect(() => {
+    pendingJump.current = linkedTopic;
+    setSelectedTopic(linkedTopic);
+    setFilter("ALL");
+    setQuery("");
+    setCollapsedMatches([]);
+  }, [location.key, linkedTopic]);
+  useLayoutEffect(() => {
+    if (!authReady || !selectedTopic || selectedTopic !== pendingJump.current || filter !== "ALL" || nameQuery) return;
+    const heading = document.getElementById(`dsa-topic-${selectedTopic}`);
+    if (!heading) return;
+    heading.scrollIntoView({ block: "start", behavior: "instant" });
+    pendingJump.current = null;
+  }, [authReady, selectedTopic, location.key, filter, nameQuery]);
   // Signing out while a priority chip is on would leave a filter no one can see.
   useEffect(() => {
     if (!owner) setFilter((f) => (DSA_PRIORITIES.includes(f) ? "ALL" : f));
@@ -134,19 +162,20 @@ const DSAPrep = () => {
   // One predicate per filter chip.
   const matches = useCallback(
     (p) => {
+      if (nameQuery && !searchName(p.title).includes(nameQuery)) return false;
       if (filter === "ALL") return true;
       if (filter === "Starred") return !!starred[p.id];
       return p.priority === filter;
     },
-    [filter, starred]
+    [filter, starred, nameQuery]
   );
 
   const visibleTopics = useMemo(() => {
-    if (filter === "ALL") return allTopics;
+    if (filter === "ALL" && !nameQuery) return allTopics;
     return allTopics.map((t) => ({ ...t, problems: t.problems.filter(matches) })).filter(
       (t) => t.problems.length
     );
-  }, [filter, matches, allTopics]);
+  }, [filter, nameQuery, matches, allTopics]);
 
   // Header stats follow the active filter, so "Solved" and the ring always
   // describe the set you are actually looking at rather than the whole list.
@@ -271,52 +300,66 @@ const DSAPrep = () => {
           )}
 
           {/* ── Filter ── */}
-          <div className={`mb-5 rounded-lg ${GLASS_TRACK} p-1.5 inline-flex flex-wrap gap-1`}>
-            {[
-              { key: "ALL", label: "All", title: "Every problem" },
-              ...(owner ? DSA_PRIORITIES : []).map((p) => ({
-                key: p,
-                label: p,
-                title: DSA_PRIORITY_CONFIG[p].blurb,
-              })),
-              { key: "Starred", label: "★", title: "Starred" },
-            ].map((tab) => (
-              <button
-                key={tab.key}
-                onClick={() => setFilter(tab.key)}
-                title={tab.title}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                  filter === tab.key
-                    ? SEGMENT_ON
-                    : `text-fg-muted  hover:bg-surface-subtle  hover:text-fg  ${SEGMENT_OFF}`
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2 mb-5">
+            <div className={`rounded-lg ${GLASS_TRACK} p-1.5 inline-flex flex-wrap gap-1`}>
+              {[
+                { key: "ALL", label: "All", title: "Every problem" },
+                ...(owner ? DSA_PRIORITIES : []).map((p) => ({
+                  key: p,
+                  label: p,
+                  title: DSA_PRIORITY_CONFIG[p].blurb,
+                })),
+                { key: "Starred", label: "★", title: "Starred" },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  onClick={() => setFilter(tab.key)}
+                  title={tab.title}
+                  aria-pressed={filter === tab.key}
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                    filter === tab.key
+                      ? SEGMENT_ON
+                      : `text-fg-muted  hover:bg-surface-subtle  hover:text-fg  ${SEGMENT_OFF}`
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div role="search" aria-label="DSA problems" className="relative w-full sm:w-72">
+              <FiSearch aria-hidden="true" className="absolute top-1/2 -translate-y-1/2 left-3 text-fg-subtle pointer-events-none" />
+              <input ref={searchRef} type="search" placeholder="Search problems by name" aria-label="Search problems by name"
+                className="w-full h-11 sm:h-10 pl-9 pr-11 rounded-lg border border-line bg-canvas text-fg text-sm [&::-webkit-search-cancel-button]:appearance-none"
+                value={query} onChange={e => changeQuery(e.target.value)} />
+              {query && <button type="button" aria-label="Clear problem search" className="absolute inset-y-0 right-0 w-11 grid place-items-center text-fg-muted"
+                onClick={() => { changeQuery(""); searchRef.current?.focus(); }}><FiX aria-hidden="true" /></button>}
+            </div>
           </div>
+          <p role="status" className={nameQuery ? "mb-3 text-sm text-fg-muted" : "sr-only"}>
+            {nameQuery && `${scoped.total} matching problem${scoped.total === 1 ? "" : "s"}`}
+          </p>
 
           {/* ── Topic cards ── */}
           {visibleTopics.length === 0 ? (
             <div className={`rounded-lg ${CARD} py-14 text-center`}>
               <p className="text-sm text-fg-subtle">
-                {filter === "Today"
-                  ? "Nothing queued for today yet — hit ⊕ Today on any problem."
-                  : "No problems match this filter."}
+                {nameQuery ? "Try another problem name or change the filter." : "No problems match this filter."}
               </p>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2.5" key={location.key}>
               {visibleTopics.map((topic, i) => (
                 <TopicCard
-                  mobile={mobile}
+                  instant={mobile || Boolean(nameQuery) || topic.topic === linkedTopic}
                   showP0Badge={owner && filter !== "P0"}
                   showPriority={owner}
                   key={topic.topic}
                   topic={topic}
                   accent={ACCENTS[i % ACCENTS.length]}
-                  isOpen={selectedTopic === topic.topic}
-                  onToggle={() => setSelectedTopic((p) => (p === topic.topic ? null : topic.topic))}
+                  isOpen={nameQuery ? !collapsedMatches.includes(topic.topic) : selectedTopic === topic.topic}
+                  onToggle={() => nameQuery
+                    ? setCollapsedMatches(prev => prev.includes(topic.topic) ? prev.filter(t => t !== topic.topic) : [...prev, topic.topic])
+                    : setSelectedTopic(prev => prev === topic.topic ? null : topic.topic)}
                   solved={solved}
                   starred={starred}
                   notes={notes}
@@ -332,7 +375,9 @@ const DSAPrep = () => {
         </div>
       </div>
       {mobile && visibleTopics.length > 0 && <MobileReadingBar scope={listRef} title="DSA" outlineLabel="Find a topic"
-        onJump={(el) => setSelectedTopic(el.dataset.readerHeading)} />}
+        onJump={(el) => nameQuery
+          ? setCollapsedMatches(prev => prev.filter(t => t !== el.dataset.readerHeading))
+          : setSelectedTopic(el.dataset.readerHeading)} />}
     </PageShell>
   );
 };
@@ -349,10 +394,10 @@ function StatPill({ label, value, sub, accent = "text-fg  " }) {
   );
 }
 
-function TopicCard({ mobile, topic, accent, isOpen, onToggle, solved, starred, notes, plannedToday, showP0Badge, showPriority, onToggleSolved, onToggleStar, onNoteChange, onTogglePlanned }) {
+function TopicCard({ instant, topic, accent, isOpen, onToggle, solved, starred, notes, plannedToday, showP0Badge, showPriority, onToggleSolved, onToggleStar, onNoteChange, onTogglePlanned }) {
   // A jump to a later topic needs its final position as soon as it opens.
-  const Presence = mobile ? React.Fragment : AnimatePresence;
-  const Panel = mobile ? "div" : motion.div;
+  const Presence = instant ? React.Fragment : AnimatePresence;
+  const Panel = instant ? "div" : motion.div;
   const done = topic.problems.filter((p) => solved[p.id]).length;
   const pct = topic.problems.length ? (100 * done) / topic.problems.length : 0;
   const queued = topic.problems.filter((p) => plannedToday.has(p.id)).length;
@@ -364,7 +409,10 @@ function TopicCard({ mobile, topic, accent, isOpen, onToggle, solved, starred, n
 
   return (
     <div className={`rounded-lg ${CARD} overflow-hidden transition-all ${LIGHT_LIFT}`}>
-      <div data-reader-heading={topic.topic} data-tour-dsa-topic={topic.topic} className="flex items-center gap-3 px-4 sm:px-5 py-3.5 cursor-pointer select-none" onClick={onToggle}>
+      <div id={`dsa-topic-${topic.topic}`} data-reader-heading={topic.topic} data-tour-dsa-topic={topic.topic}
+        role="button" tabIndex={0} aria-expanded={isOpen} onKeyDown={e => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); }
+        }} className="flex items-center gap-3 px-4 sm:px-5 py-3.5 cursor-pointer select-none scroll-mt-16" onClick={onToggle}>
         <div className="flex-1 min-w-0">
           <h2 className="text-[13.5px] font-semibold text-fg-muted truncate">{topic.topic}</h2>
         </div>
@@ -397,7 +445,7 @@ function TopicCard({ mobile, topic, accent, isOpen, onToggle, solved, starred, n
 
       <Presence>
         {isOpen && (
-          <Panel {...(mobile ? {} : { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: { duration: 0.25 } })} className="overflow-hidden">
+          <Panel {...(instant ? {} : { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: { duration: 0.25 } })} className="overflow-hidden">
             <div className="border-t border-line px-2 sm:px-3 py-3 space-y-2" onClick={(e) => e.stopPropagation()}>
               {topic.problems.map((p) => (
                 <QuestionRow
@@ -436,7 +484,10 @@ function QuestionRow({ problem, showPriority, topicName, isSolved, isStarred, is
       const val = e.target.value;
       setLocalNote(val);
       if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => onNoteChange(problem.id, val), 500);
+      debounceRef.current = setTimeout(() => {
+        debounceRef.current = null;
+        onNoteChange(problem.id, val);
+      }, 500);
     },
     [problem.id, onNoteChange]
   );
@@ -595,6 +646,12 @@ function QuestionRow({ problem, showPriority, topicName, isSolved, isStarred, is
               <textarea
                 value={localNote}
                 onChange={handleNoteInput}
+                onBlur={e => {
+                  if (!debounceRef.current) return;
+                  clearTimeout(debounceRef.current);
+                  debounceRef.current = null;
+                  onNoteChange(problem.id, e.target.value);
+                }}
                 placeholder="Approach, pattern, time/space complexity, key insight, edge cases..."
                 rows={4}
                 className="w-full p-3 text-xs rounded-lg border border-line bg-canvas text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-2 focus:ring-orange-400/40 hover:border-line-strong resize-y min-h-[90px] leading-relaxed"
