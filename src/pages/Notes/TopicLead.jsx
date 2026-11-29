@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useState } from "react";
+import { FiChevronDown, FiSliders } from "react-icons/fi";
 import { toast } from "react-toastify";
 import { readingList } from "./stacks";
 import { hasLecture, lectureMinutes } from "./lectures";
@@ -13,23 +14,23 @@ import { Button, PriorityTag, Icon, buttonClass } from "../../components/ui";
 // why it matters, the two things you do with a topic (finish it, plan it), and
 // then what to watch before reading the notes. The questions that used to sit
 // on the topic card live in the notes themselves now.
-export default function TopicLead({ stack, owner, topic, done, doneDays, planned, onToggleDone, onTogglePlanned, meta, tools }) {
+export default function TopicLead({ stack, owner, topic, done, doneDays, planned, onToggleDone, onTogglePlanned, meta, tools, mobile }) {
   const items = readingList(stack, topic);
   const tag = stack.tag(topic);
   const summary = stack.summary(topic);
 
   return (
-    <header className="mb-10">
+    <header className="topic-lead mb-10">
       <p className="flex items-center gap-2 text-[14px] font-medium text-fg-subtle">
         {stack.eyebrow(topic)}
         {tag && <PriorityTag tag={tag} />}
       </p>
-      <h1 className="mt-1.5 text-[26px] leading-8 sm:text-[32px] sm:leading-10 font-semibold tracking-[-0.02em] text-fg">
+      <h1 data-reader-heading="Overview" className="mt-1.5 text-[26px] leading-8 sm:text-[32px] sm:leading-10 font-semibold tracking-[-0.02em] text-fg">
         {topic.title}
       </h1>
       {summary && <p className="mt-3 max-w-[46rem] text-[16px] leading-[26px] text-fg-muted">{summary}</p>}
 
-      <div className="mt-5 flex flex-wrap items-center gap-2">
+      <div className="topic-actions mt-5 flex flex-wrap items-center gap-2">
         <Button
           variant={done ? "ghost-success" : "ghost"}
           data-tour="mark-done"
@@ -51,14 +52,19 @@ export default function TopicLead({ stack, owner, topic, done, doneDays, planned
           {planned ? "On today's plan" : "Add to today"}
         </Button>
         {meta && <span className="ml-1 text-[13px] text-fg-subtle">{meta}</span>}
-        {tools && <div className="ml-auto flex flex-wrap items-center gap-2">{tools}</div>}
+        {tools && (mobile ? (
+          <details key={topic.id} className="mobile-reading-tools">
+            <summary><FiSliders aria-hidden="true" />Reading tools<FiChevronDown aria-hidden="true" /></summary>
+            <div className="flex flex-wrap items-center gap-2">{tools}</div>
+          </details>
+        ) : <div className="ml-auto flex flex-wrap items-center gap-2">{tools}</div>)}
       </div>
 
       <div className="mt-6 border-t border-line" />
 
       {hasInterviewPrompt(stack.key, topic.id) && <InterviewPromptCard key={topic.id} id={topic.id} owner={owner} />}
       {hasLecture(stack.key, topic.id, owner) && <LectureCard key={topic.id} id={topic.id} minutes={lectureMinutes(stack.key, topic.id)} />}
-      {items.length > 0 && <WatchFirst items={items} />}
+      {items.length > 0 && <WatchFirst key={topic.id} items={items} mobile={mobile} />}
     </header>
   );
 }
@@ -73,7 +79,8 @@ function fmtMinutes(total) {
 // What to watch (or read) before the notes: one panel, one row per resource.
 // Each opens where it lives — the playlist for a playlist video, the page for
 // a doc — with its title one click from the clipboard for searching.
-function WatchFirst({ items }) {
+function WatchFirst({ items, mobile }) {
+  const [expanded, setExpanded] = useState(false);
   const videos = items.filter((i) => i.kind === "video").length;
   const minutes = items.reduce((n, i) => n + (i.minutes || 0), 0);
   const approx = items.some((i) => i.estimate || (!i.minutes && i.kind !== "self"));
@@ -81,25 +88,27 @@ function WatchFirst({ items }) {
   const heading = allVideos ? (videos === 1 ? "Watch the video" : `Watch the ${videos} videos`) : "Watch & read first";
   const HeadIcon = allVideos ? Icon.play : Icon.doc;
 
+  const Heading = mobile ? "button" : "div";
   return (
-    <section className="mt-6 rounded-lg border border-line bg-canvas overflow-hidden">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 bg-surface-subtle border-b border-line">
+    <section data-reader-heading={heading} className="topic-resources mt-6 rounded-lg border border-line bg-canvas overflow-hidden">
+      <Heading {...(mobile ? { type: "button", "aria-expanded": expanded, onClick: () => setExpanded(!expanded) } : {})}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 bg-surface-subtle border-b border-line">
         <span className="text-fg-subtle">
           <HeadIcon />
         </span>
-        <p className="text-[15px] leading-[22px] font-semibold text-fg">{heading}</p>
-        <p className="font-mono text-[12px] tabular-nums text-fg-subtle">
+        <span className="text-[15px] leading-[22px] font-semibold text-fg">{heading}</span>
+        <span className="font-mono text-[12px] tabular-nums text-fg-subtle">
           {items.length} {items.length === 1 ? "resource" : "resources"}
           {minutes > 0 && ` · ${approx ? "≈" : ""}${fmtMinutes(minutes)}`}
-        </p>
-        <p className="ml-auto text-[12px] text-fg-subtle hidden sm:block">Before you read the notes</p>
-      </div>
+        </span>
+        {mobile ? <FiChevronDown aria-hidden="true" /> : <span className="ml-auto text-[12px] text-fg-subtle hidden sm:block">Before you read the notes</span>}
+      </Heading>
 
-      <ol className="divide-y divide-line">
+      {(!mobile || expanded) && <ol className="divide-y divide-line">
         {items.map((r, i) => (
           <WatchItem key={r.id || i} r={r} n={i + 1} />
         ))}
-      </ol>
+      </ol>}
     </section>
   );
 }

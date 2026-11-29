@@ -7,6 +7,8 @@ import "../Notes/notes.css";
 import "./webBasics.css";
 import PageSkeleton from "../../components/PageSkeleton";
 import ResizableSide from "../../components/ResizableSide";
+import { MobileReadingBar, MobileSearch, MobileSheet, useMobileLayout } from "../../components/MobileNavigation";
+import { FiBookOpen } from "react-icons/fi";
 import ProgressStrip, { FullScreenButton } from "../../components/ProgressStrip";
 import useIsDark from "../../hooks/useIsDark";
 import { KEYS, loadJSON, saveJSON, setSourceComplete, subscribe } from "../../Data/planStore";
@@ -80,6 +82,10 @@ const LAST = (techKey) => `webBasicsLast:${techKey}`;
 
 export default function WebBasics({ techKey }) {
   const { mod: modSlug } = useParams();
+  const mobile = useMobileLayout();
+  const mainRef = useRef(null);
+  const [modulesOpen, setModulesOpen] = useState(false);
+  useEffect(() => setModulesOpen(false), [techKey, modSlug, mobile]);
   const navigate = useNavigate();
   const tech = WEB_BASICS.find((t) => t.key === techKey) || WEB_BASICS[0];
   const group = useGroup(tech.group);
@@ -215,33 +221,13 @@ export default function WebBasics({ techKey }) {
   return (
     <div className="wb-page min-h-screen bg-canvas">
       <div className="flex">
-        {!immersive && (
+        {!mobile && !immersive && (
           <ResizableSide footerHeight={footerHeight} prefKey="webBasicsSide" className="wb-side">
             {nav}
           </ResizableSide>
         )}
 
-        <main className="flex-1 min-w-0">
-          <div className={`${immersive ? "hidden" : "lg:hidden"} sticky top-0 z-30 wb-surface wb-line px-4 py-2.5 border-b border-line bg-canvas   `}>
-            <select
-              value={`${current.tech.key}/${current.slug}`}
-              onChange={(e) => {
-                const m = order.find((x) => `${x.tech.key}/${x.slug}` === e.target.value);
-                if (m) go(m);
-              }}
-              className="w-full h-9 px-3 rounded-lg text-[13.5px] font-semibold bg-canvas border border-line-strong text-fg"
-            >
-              {group.map((g) => (
-                <optgroup key={g.tech.key} label={g.tech.label}>
-                  {g.modules.map((m) => (
-                    <option key={m.slug} value={`${g.tech.key}/${m.slug}`}>
-                      {m.title}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </div>
+        <main ref={mainRef} className="flex-1 min-w-0">
 
           <ModuleReader
             key={`${current.tech.key}/${current.slug}`}
@@ -262,6 +248,15 @@ export default function WebBasics({ techKey }) {
             immersive={immersive}
             onToggleImmersive={immersive ? exitImmersive : enterImmersive}
           />
+          {mobile && <MobileReadingBar key={current.slug} scope={mainRef} title={current.title}>
+            {!immersive && <button type="button" aria-haspopup="dialog" aria-expanded={modulesOpen} onClick={() => setModulesOpen(true)}>
+              <FiBookOpen aria-hidden="true" />Modules
+            </button>}
+          </MobileReadingBar>}
+          {mobile && modulesOpen && <MobileSheet title="Modules" context={GROUP_LABEL[tech.group]} onClose={() => setModulesOpen(false)}>
+            <BankNav mobile group={group} groupKey={tech.group} current={current} done={done}
+              onPick={(m) => { setModulesOpen(false); if (m !== current) go(m); }} />
+          </MobileSheet>}
         </main>
       </div>
     </div>
@@ -272,7 +267,11 @@ export default function WebBasics({ techKey }) {
 
 const NAV_PREF = (group) => `webBasicsNav:${group}`;
 
-function BankNav({ group, groupKey, current, done, onPick }) {
+function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
+  const [query, setQuery] = useState("");
+  const search = query.trim().toLowerCase();
+  const groups = search ? group.map((g) => ({ ...g, modules: g.modules.filter((m) =>
+    `${g.tech.label} ${m.title}`.toLowerCase().includes(search)) })).filter((g) => g.modules.length) : group;
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem(NAV_PREF(groupKey)) || "{}");
@@ -305,7 +304,8 @@ function BankNav({ group, groupKey, current, done, onPick }) {
   }, [current]);
 
   return (
-    <div className="h-full flex flex-col">
+    <div className={`h-full flex flex-col ${mobile ? "mobile-topic-picker" : ""}`}>
+      {mobile && <MobileSearch label="Find a module" value={query} onChange={setQuery} />}
       <div className="px-5 pt-6 pb-4 border-b border-line">
         <div className="flex items-baseline justify-between">
           <p className="text-[17px] font-semibold tracking-tight text-fg">{GROUP_LABEL[groupKey]}</p>
@@ -319,9 +319,9 @@ function BankNav({ group, groupKey, current, done, onPick }) {
       </div>
 
       <nav ref={listRef} className="note-toc flex-1 overflow-y-auto px-3 py-3">
-        {group.map((g) => {
+        {groups.map((g) => {
           const isCurrent = g.tech.key === current.tech.key;
-          const open = isCurrent || !collapsed[g.tech.key];
+          const open = !!search || isCurrent || !collapsed[g.tech.key];
           const qs = g.modules.flatMap((m) => m.questions);
           const gDone = qs.filter((q) => done[q.id]).length;
           return (
@@ -348,6 +348,7 @@ function BankNav({ group, groupKey, current, done, onPick }) {
                       <li key={m.slug}>
                         <button
                           data-mod={`${g.tech.key}/${m.slug}`}
+                          aria-current={active ? "page" : undefined}
                           onClick={() => onPick(m)}
                           className={`w-full flex items-start gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left transition-colors ${
                             active
@@ -375,6 +376,7 @@ function BankNav({ group, groupKey, current, done, onPick }) {
             </div>
           );
         })}
+        {!groups.length && <p className="mobile-empty">No matching modules.</p>}
       </nav>
     </div>
   );
@@ -499,7 +501,7 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
       >
         <header className="mb-8">
           <p className="text-[13px] font-semibold text-accent-fg">{module.tech.label}</p>
-          <h1 className="mt-1.5 text-[30px] sm:text-[34px] leading-tight font-semibold tracking-tight text-fg">
+          <h1 data-reader-heading="Overview" className="mt-1.5 text-[30px] sm:text-[34px] leading-tight font-semibold tracking-tight text-fg">
             {module.title}
           </h1>
           <p className="mt-2.5 text-[14px] text-fg-subtle">
@@ -519,7 +521,7 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
         {/* The idea the module hangs on, before its questions: the same
             pictures and words as the lecture's part for this module. */}
         {module.theory && (
-          <section className="wb-theory mb-12 pb-10 border-b border-line" id="theory" style={{ scrollMarginTop: 24 }}>
+          <section data-reader-heading="The idea" className="wb-theory mb-12 pb-10 border-b border-line" id="theory" style={{ scrollMarginTop: 24 }}>
             <p className="mb-3 text-[12.5px] font-semibold uppercase tracking-wide text-accent-fg">The idea</p>
             <Answer qid={`theory-${module.slug}`} source={module.theory} colorMode={colorMode} />
           </section>
@@ -619,7 +621,7 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
 // answers (which would move the text the highlights are painted on).
 const QuestionBlock = memo(function QuestionBlock({ q, last, isDone, colorMode, onToggleDone, note, onSaveNote }) {
   return (
-    <section className={`${last ? "" : "wb-line mb-10 pb-10 border-b border-line "}`} id={`q-${q.id}`} style={{ scrollMarginTop: 24 }}>
+    <section data-reader-heading={`Q${q.number} · ${q.question}`} className={`${last ? "" : "wb-line mb-10 pb-10 border-b border-line "}`} id={`q-${q.id}`} style={{ scrollMarginTop: 24 }}>
       <div className="flex items-start gap-3.5 mb-4">
         <span className="shrink-0 min-w-[2.5rem] h-10 px-2 rounded-lg bg-accent-subtle text-accent-fg text-[16px] font-semibold flex items-center justify-center tabular-nums">
           Q{q.number}
@@ -665,7 +667,7 @@ const ExerciseBlock = memo(function ExerciseBlock({ q, last, isDone, colorMode, 
     toast.success("Solved — nice.");
   }, [onToggleDone]);
   return (
-    <section className={`${last ? "" : "wb-line mb-10 pb-10 border-b border-line "}`} id={`q-${q.id}`} style={{ scrollMarginTop: 24 }}>
+    <section data-reader-heading={`E${q.number} · ${q.question}`} className={`${last ? "" : "wb-line mb-10 pb-10 border-b border-line "}`} id={`q-${q.id}`} style={{ scrollMarginTop: 24 }}>
       <div className="rounded-xl border border-line bg-surface-subtle px-4 sm:px-6 py-5">
         <div className="flex items-start gap-3.5 mb-4">
           <span className="shrink-0 min-w-[2.5rem] h-10 px-2 rounded-lg bg-brand-subtle text-brand-fg text-[16px] font-semibold flex items-center justify-center tabular-nums">

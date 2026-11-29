@@ -861,7 +861,9 @@ export default function PipelineTab({ allCompanies, entryOf, patchCompany, addJo
   return (
     <div>
       <p className="mb-4 text-xs text-fg-subtle">
-        Drag a card (or one job in it) to another section to move it. A job left untouched for {ERASE_AFTER_DAYS} days is erased
+        <span className="hidden lg:inline">Drag a card (or one job in it) to another section to move it. </span>
+        <span className="lg:hidden">Use the actions on each job to update its stage. </span>
+        A job left untouched for {ERASE_AFTER_DAYS} days is erased
         automatically; live applications (OA, Interview, Offer) stay.
       </p>
       <div className="grid gap-6 items-start lg:grid-cols-2 2xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">

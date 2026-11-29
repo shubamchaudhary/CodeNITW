@@ -5,6 +5,8 @@ import { toast } from "react-toastify";
 import { isOwner, canSeeAiStack } from "./OwnerRoute";
 import { requestSignIn } from "../Data/authGate";
 import Brand, { SITE_NAME } from "./Brand";
+import { FiBookOpen, FiBriefcase, FiCalendar, FiCheck, FiChevronDown, FiCode, FiCpu, FiFolder, FiGrid, FiLayers, FiTerminal, FiAward } from "react-icons/fi";
+import { MobileSheet, useMobileLayout } from "./MobileNavigation";
 import { WEB_BASICS_PATHS, PYTHON_BASICS_PATHS } from "../Data/WebBasics";
 
 const NAV_ITEMS = [
@@ -28,6 +30,11 @@ const OWNER_NAV_ITEMS = [
 ];
 
 const ICON = "w-4 h-4";
+const PAGE_ICONS = {
+  "/core-stack": FiBookOpen, "/dsa-prep": FiLayers, "/hld-prep": FiGrid,
+  "/planning": FiCalendar, "/job-tracker": FiBriefcase, "/contests": FiAward,
+  "/ai-stack": FiCpu, "/javascript": FiCode, "/python": FiTerminal, "/projects": FiFolder,
+};
 const SunIcon = () => (
   <svg className={ICON} viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.5" />
@@ -52,6 +59,7 @@ const ICON_BUTTON =
 export default function Header() {
   const [user, setUser] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const mobile = useMobileLayout();
   // Theme is per tab: each tab remembers its own choice (sessionStorage, which
   // survives a refresh of that tab only). A new tab starts from the most
   // recent choice made in any tab (localStorage).
@@ -93,7 +101,7 @@ export default function Header() {
     return unsubscribe;
   }, [auth]);
 
-  const toggleMenu = () => setMenuOpen(!menuOpen);
+  useEffect(() => setMenuOpen(false), [location.pathname, mobile]);
   // A stack's topic pages live under /notes/<stack>/…, so its nav item stays
   // lit while you read.
   const NOTES_OF = { "/core-stack": "/notes/corestack/", "/ai-stack": "/notes/aistack/", "/projects": "/notes/projects/" };
@@ -121,15 +129,13 @@ export default function Header() {
     setMenuOpen(false);
   };
 
-  // Wide screens: full-height links, the current one underlined on the bar's
-  // bottom edge. The menu (narrow screens): rows, the current one filled.
   const navItemClass = (active) =>
-    `relative flex items-center whitespace-nowrap text-[14px] lg:text-[13px] xl:text-[14px] font-medium transition-colors
-     w-full h-10 px-3 rounded-md lg:w-auto lg:h-14 lg:px-2 xl:px-3 lg:rounded-none
+    `relative flex items-center whitespace-nowrap text-[13px] xl:text-[14px] font-medium transition-colors
+     h-14 px-2 xl:px-3
      ${
        active
-         ? "text-fg bg-surface-hover lg:bg-transparent lg:after:absolute lg:after:inset-x-2 xl:after:inset-x-3 lg:after:bottom-0 lg:after:h-0.5 lg:after:bg-accent"
-         : "text-fg-muted hover:text-fg hover:bg-surface-hover lg:hover:bg-transparent"
+         ? "text-fg after:absolute after:inset-x-2 xl:after:inset-x-3 after:bottom-0 after:h-0.5 after:bg-accent"
+         : "text-fg-muted hover:text-fg"
      }`;
 
   // The auth screens are full-bleed and immersive — no app chrome there.
@@ -144,7 +150,7 @@ export default function Header() {
   ];
 
   return (
-    <header>
+    <header className="site-header">
       {/* A flat bar on the page colour with one hairline under it. */}
       <nav className="sticky top-0 z-50 bg-canvas border-b border-line px-4 lg:px-5">
         {/* Full width, like the pages under it: the logo sits flush left over
@@ -152,13 +158,20 @@ export default function Header() {
             go far right. The two outer columns are equal, so the middle one is
             centred on the page whatever the logo and controls measure. */}
         <div className="h-14 flex items-center gap-x-4 xl:gap-x-8 lg:grid lg:grid-cols-[1fr_auto_1fr]">
-          <button
+          {mobile ? <button type="button" className="mobile-pages-trigger" onClick={() => setMenuOpen(true)}
+            aria-label="Switch pages" aria-haspopup="dialog" aria-expanded={menuOpen}>
+            <span className="mobile-brand-mark"><Brand /></span>
+            <span className="min-w-0 text-left">
+              <span className="mobile-kicker">Pages</span>
+              <span className="mobile-current-page">{items.find((item) => isActive(item.path, item.also))?.label || SITE_NAME}<FiChevronDown /></span>
+            </span>
+          </button> : <button
             onClick={() => handlePageSelect("/core-stack")}
             className="flex items-center shrink-0 rounded-md lg:justify-self-start"
             aria-label={`${SITE_NAME} home`}
           >
             <Brand />
-          </button>
+          </button>}
 
           {/* Right side controls */}
           <div className="flex items-center gap-1.5 ml-auto lg:ml-0 lg:order-2 lg:justify-self-end">
@@ -200,52 +213,42 @@ export default function Header() {
               {darkMode ? <SunIcon /> : <MoonIcon />}
             </button>
 
-            <button type="button" className={`${ICON_BUTTON} lg:hidden`} onClick={toggleMenu} aria-label="Menu" aria-expanded={menuOpen}>
-              <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                {menuOpen ? (
-                  <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                ) : (
-                  <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                )}
-              </svg>
-            </button>
           </div>
 
-          {/* Navigation: a dropdown on narrow screens, the centre column on wide */}
-          {(menuOpen || window.innerWidth >= 1024) && (
-            <div
-              className={`
-                ${menuOpen ? "block" : "hidden"}
-                absolute lg:relative top-14 lg:top-auto inset-x-0 lg:inset-x-auto
-                bg-canvas lg:bg-transparent border-b border-line lg:border-0 shadow-overlay lg:shadow-none
-                lg:flex lg:order-1 lg:justify-self-center
-              `}
-            >
-              <ul className="flex flex-col p-2 lg:p-0 lg:flex-row lg:items-center lg:gap-0 xl:gap-1">
+          {!mobile && (
+            <div className="relative flex order-1 justify-self-center">
+              <ul className="flex items-center xl:gap-1">
                 {items.map((item) => (
                   <li key={item.path}>
-                    <button onClick={() => handlePageSelect(item.path)} className={navItemClass(isActive(item.path, item.also))}>
+                    <button onClick={() => handlePageSelect(item.path)} aria-current={isActive(item.path, item.also) ? "page" : undefined} className={navItemClass(isActive(item.path, item.also))}>
                       {item.label}
                     </button>
                   </li>
                 ))}
 
-                {user && (
-                  <li className="lg:hidden mt-1 pt-1 border-t border-line">
-                    <button
-                      onClick={handleLogout}
-                      className="w-full h-10 px-3 rounded-md flex items-center gap-2 text-[14px] font-medium text-danger-fg hover:bg-danger-subtle transition-colors"
-                    >
-                      <LogoutIcon />
-                      Log out
-                    </button>
-                  </li>
-                )}
               </ul>
             </div>
           )}
         </div>
       </nav>
+      {mobile && menuOpen && (
+        <MobileSheet title="Pages" context={SITE_NAME} onClose={() => setMenuOpen(false)}>
+          <nav className="mobile-sheet-list" aria-label="Site pages">
+            {items.map((item) => {
+              const PageIcon = PAGE_ICONS[item.path];
+              const active = isActive(item.path, item.also);
+              return <button key={item.path} className="mobile-list-row" aria-current={active ? "page" : undefined}
+                onClick={() => { handlePageSelect(item.path); window.scrollTo({ top: 0 }); }}>
+                <span className="mobile-page-icon"><PageIcon aria-hidden="true" /></span>
+                <span>{item.label}</span>{active && <FiCheck aria-hidden="true" />}
+              </button>;
+            })}
+            {user && <button className="mobile-list-row mobile-logout" onClick={() => { setMenuOpen(false); handleLogout(); }}>
+              <LogoutIcon /> Log out
+            </button>}
+          </nav>
+        </MobileSheet>
+      )}
     </header>
   );
 }

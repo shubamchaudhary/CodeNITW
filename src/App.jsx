@@ -2,6 +2,7 @@ import { useEffect, useState, lazy, Suspense } from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import "./App.css";
+import "./styles/mobile.css";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
 import { ToastContainer, Slide, toast } from "react-toastify";
