@@ -4,6 +4,7 @@ import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { toast } from "react-toastify";
 import { GLASS, GLASS_TRACK, SEGMENT_ON, SEGMENT_OFF } from "../../components/glass";
 import PageShell from "../../components/PageShell";
+import { MobileDisclosure } from "../../components/MobileNavigation";
 import { KEYS, loadJSON, saveJSON, subscribe, quietly } from "../../Data/planStore";
 import { requireAuth } from "../../Data/authGate";
 import { whenSynced } from "../../Data/cloudSync";
@@ -510,7 +511,7 @@ export default function JobTracker() {
   const currentTab = tabs.some((t) => t.id === activeTab) ? activeTab : "pipeline";
 
   return (
-    <PageShell>
+    <PageShell className="jobs-page">
       <div className="w-full max-w-[1920px] mx-auto px-4 lg:px-8 py-6">
         {/* Header */}
         <h1 className="text-[32px] leading-10 font-semibold tracking-[-0.02em] mb-6 text-fg">
@@ -518,19 +519,19 @@ export default function JobTracker() {
         </h1>
 
         {/* Stats */}
-        <div className="grid grid-cols-4 sm:grid-cols-7 gap-2 mb-5">
-          {statTiles.map((s) => (
-            <div key={s.label} className={`${GLASS} rounded-lg px-3 py-2.5 text-center`}>
-              <div className={`font-mono text-[22px] leading-8 font-medium tabular-nums ${s.cls}`}>{s.value}</div>
-              <div className="text-[12px] text-fg-subtle">
-                {s.label}
+        <MobileDisclosure label="Pipeline totals">
+          <div className="grid grid-cols-4 sm:grid-cols-7 gap-2 mb-5">
+            {statTiles.map((s) => (
+              <div key={s.label} className={`${GLASS} rounded-lg px-3 py-2.5 text-center`}>
+                <div className={`font-mono text-[22px] leading-8 font-medium tabular-nums ${s.cls}`}>{s.value}</div>
+                <div className="text-[12px] text-fg-subtle">{s.label}</div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </MobileDisclosure>
 
         {/* Tab navigation */}
-        <div className={`${GLASS_TRACK} rounded-lg p-1 mb-5 inline-flex gap-1`}>
+        <div className={`job-tabs ${GLASS_TRACK} rounded-lg p-1 mb-5 inline-flex gap-1`}>
           {tabs.map((tab) => {
             const isActive = currentTab === tab.id;
             let count = null;
@@ -540,6 +541,7 @@ export default function JobTracker() {
             return (
               <button
                 key={tab.id}
+                aria-pressed={isActive}
                 onClick={() => setActiveTab(tab.id)}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
                   isActive

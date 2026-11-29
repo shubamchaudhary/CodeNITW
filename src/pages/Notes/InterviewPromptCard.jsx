@@ -37,7 +37,7 @@ export default function InterviewPromptCard({ id, owner }) {
   };
 
   return (
-    <section className="mt-6 rounded-lg border border-line bg-canvas overflow-hidden">
+    <section data-reader-heading="Interview prompt" className="mt-6 rounded-lg border border-line bg-canvas overflow-hidden">
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-4 py-3 bg-surface-subtle">
         <div className="min-w-0 flex-1 flex gap-3">
           <span className="pt-[3px] text-fg-subtle">

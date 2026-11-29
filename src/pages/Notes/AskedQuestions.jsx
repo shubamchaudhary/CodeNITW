@@ -82,7 +82,7 @@ function AskedItem({ index, item, counted, colorMode }) {
   const more = names.length - shown.length;
 
   return (
-    <li className="py-4">
+    <li className="py-4" data-reader-heading={item.q} data-level="2">
       <div className="flex gap-3">
         <span className="shrink-0 w-5 pt-[3px] font-mono text-[12px] font-medium tabular-nums text-fg-subtle">
           {String(index + 1).padStart(2, "0")}

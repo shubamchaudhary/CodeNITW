@@ -227,7 +227,7 @@ export default function Contests() {
   }, [upcoming]);
 
   return (
-    <PageShell>
+    <PageShell className="contests-page">
       <div className="min-h-screen flex justify-center px-3">
         <div className="w-full sm:w-11/12 lg:w-5/6 xl:w-3/4 2xl:w-2/3">
           {/* ── Header ── */}
@@ -377,7 +377,7 @@ function ContestRow({ contest: c, now }) {
   const left = c.start - now;
   const soon = left < 24 * 3600 * 1000;
   return (
-    <div className="flex items-center gap-3 sm:gap-4 px-2 py-3">
+    <div className="contest-row flex items-center gap-3 sm:gap-4 px-2 py-3">
       <PlatformTile platform={c.platform} />
       <div className="flex-1 min-w-0">
         <a

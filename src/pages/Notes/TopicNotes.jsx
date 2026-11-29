@@ -28,6 +28,8 @@ import { builtInText, needsRebase, rebaseHighlights } from "./builtInCopy";
 import NoteReader, { useStickyHeaderOffset } from "./NoteReader";
 import StackNav from "./StackNav";
 import ResizableSide from "../../components/ResizableSide";
+import { MobileReadingBar, MobileSheet, useMobileLayout } from "../../components/MobileNavigation";
+import { FiBookOpen, FiChevronLeft, FiChevronRight } from "react-icons/fi";
 import TopicLead from "./TopicLead";
 import AskedQuestions, { hasAskedQuestions } from "./AskedQuestions";
 import HistoryPanel, { describeVersion } from "./HistoryPanel";
@@ -73,6 +75,8 @@ export default function TopicNotes() {
   const sandbox = useTourSandbox();
   const colorMode = isDark ? "dark" : "light";
   const headerOffset = useStickyHeaderOffset();
+  const mobile = useMobileLayout();
+  const mainRef = useRef(null);
 
   // The site footer sits below this page's columns. A sticky sidebar as tall as
   // the window gets pushed up by it at the very bottom of the page, then snaps
@@ -132,6 +136,7 @@ export default function TopicNotes() {
   const [learnt, setLearntMarks] = useState({});
   const [barHeight, setBarHeight] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  useEffect(() => { if (!mobile) setDrawerOpen(false); }, [mobile]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preview, setPreview] = useState(null); // a past version being looked at
   const barRef = useRef(null);
@@ -535,7 +540,11 @@ export default function TopicNotes() {
   // What covers the top of the viewport once scrolled: the slim bar in full
   // screen, otherwise the site header only if it really sticks.
   const topOffset = immersive ? barHeight : headerOffset;
-  const pick = (id) => navigate(`/notes/${source}/${id}`);
+  const pick = (id) => {
+    setDrawerOpen(false);
+    if (id !== topic.id) navigate(`/notes/${source}/${id}`);
+  };
+  const position = shown.topics.findIndex((t) => t.id === topic.id);
 
   const textSize = (
     <div className="flex items-center h-8" title="Text size">
@@ -634,6 +643,7 @@ export default function TopicNotes() {
 
   const lead = (
     <TopicLead
+      mobile={mobile}
       stack={shown}
       owner={owner}
       topic={topic}
@@ -669,7 +679,7 @@ export default function TopicNotes() {
   );
 
   return (
-    <div className="min-h-screen bg-canvas">
+    <div className="stack-reader min-h-screen bg-canvas" style={immersive ? { "--immersive-bar": `${barHeight}px` } : undefined}>
       {immersive && (
         /* Full screen: a slim sticky bar instead of the site header */
         <div
@@ -688,26 +698,13 @@ export default function TopicNotes() {
       )}
 
       <div className="flex">
-        {!immersive && (
+        {!mobile && !immersive && (
           <ResizableSide footerHeight={footerHeight} prefKey="notesSide">
             {nav}
           </ResizableSide>
         )}
 
-        <main className="flex-1 min-w-0">
-          {!immersive && (
-            <div className="lg:hidden sticky top-0 z-30 flex items-center gap-3 px-4 py-2 border-b border-line bg-canvas">
-              <button
-                data-tour="topics-drawer"
-                onClick={() => setDrawerOpen(true)}
-                className={buttonClass("secondary")}
-              >
-                <Icon.menu />
-                {config.label}
-              </button>
-              <span className="truncate text-[13px] text-fg-subtle">{topic.title}</span>
-            </div>
-          )}
+        <main ref={mainRef} className="flex-1 min-w-0">
 
           {/* A question bank: the asked questions are the page, with no note to write. */}
           {loaded && topic.noteless && (
@@ -844,6 +841,21 @@ export default function TopicNotes() {
               {asked}
             </div>
           )}
+          {mobile && !immersive && position >= 0 && (
+            <nav className="mobile-topic-pager" aria-label="Adjacent topics">
+              {[{ offset: -1, label: "Previous topic", icon: FiChevronLeft }, { offset: 1, label: "Next topic", icon: FiChevronRight }].map(({ offset, label, icon: Chevron }) => {
+                const neighbor = shown.topics[position + offset];
+                return neighbor && <button key={label} onClick={() => pick(neighbor.id)}>
+                  <span><Chevron aria-hidden="true" />{label}</span>{neighbor.title}
+                </button>;
+              })}
+            </nav>
+          )}
+          {mobile && <MobileReadingBar key={topic.id} scope={mainRef} title={topic.title} outline={loaded && (topic.noteless || (builtIn ? doc !== null : isRead))}>
+            {!immersive && <button data-tour="topics-drawer" onClick={() => setDrawerOpen(true)} aria-haspopup="dialog" aria-expanded={drawerOpen}>
+              <FiBookOpen aria-hidden="true" />Topics
+            </button>}
+          </MobileReadingBar>}
         </main>
       </div>
 
@@ -864,11 +876,10 @@ export default function TopicNotes() {
         />
       )}
 
-      {drawerOpen && !immersive && (
-        <div className="lg:hidden fixed inset-0 z-50">
-          <div className="absolute inset-0 bg-black/40" onClick={() => setDrawerOpen(false)} />
-          <div className="absolute inset-y-0 left-0 w-[86%] max-w-[340px] bg-surface-subtle shadow-overlay">{nav}</div>
-        </div>
+      {mobile && drawerOpen && !immersive && (
+        <MobileSheet title="Topics" context={config.label} onClose={() => setDrawerOpen(false)}>
+          <StackNav mobile stack={shown} activeId={topic.id} completed={completed} planned={planned} onPick={pick} />
+        </MobileSheet>
       )}
     </div>
   );

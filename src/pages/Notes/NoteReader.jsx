@@ -170,7 +170,7 @@ export function useStickyHeaderOffset() {
       const { position } = getComputedStyle(nav);
       const own = nav.getBoundingClientRect().height;
       const room = nav.parentElement ? nav.parentElement.getBoundingClientRect().height : 0;
-      const sticks = position === "fixed" || (position === "sticky" && room > own + 1);
+      const sticks = getComputedStyle(nav.parentElement).position === "sticky" || position === "fixed" || (position === "sticky" && room > own + 1);
       setOffset(sticks ? Math.round(own) : 0);
     };
     update();
@@ -833,6 +833,7 @@ export default function NoteReader({
                   }
                   return (
                     <Section
+                      title={s.title}
                       key={i}
                       id={s.id}
                       index={i}
@@ -994,7 +995,7 @@ export default function NoteReader({
 function EmptyNote({ questions, accent, onStart, onSeed }) {
   if (!questions || !questions.length) {
     return (
-      <div className="py-16 flex flex-col items-center text-center">
+      <div data-reader-heading="Notes" className="py-16 flex flex-col items-center text-center">
         <p className="text-[15px] font-medium text-fg">No notes yet</p>
         <p className="mt-1 text-[14px] text-fg-subtle">Write down what you'd say if this came up in an interview.</p>
         <button data-tour="start-blank" onClick={onStart} className={`mt-4 ${buttonClass("primary")}`}>
@@ -1008,7 +1009,7 @@ function EmptyNote({ questions, accent, onStart, onSeed }) {
       <p className="text-[15px] text-fg-muted">
         No notes yet. Try answering these out loud first — then write down what you'd say.
       </p>
-      <h2 className="!mt-6">Interview questions</h2>
+      <h2 data-reader-heading="" className="!mt-6">Interview questions</h2>
       <ol>
         {questions.map((q, i) => (
           <li key={i}>{q}</li>
@@ -1028,6 +1029,7 @@ function EmptyNote({ questions, accent, onStart, onSeed }) {
 
 const Section = memo(function Section({
   id,
+  title,
   index,
   level,
   source,
@@ -1042,6 +1044,7 @@ const Section = memo(function Section({
     <section
       id={id}
       data-sec={index}
+      data-reader-heading={title || (index === 0 ? "Notes" : undefined)}
       data-level={level}
       data-learnable={learnKey ? "" : undefined}
       className="note-sec group relative"
@@ -1063,7 +1066,7 @@ function LearntButton({ learnt, onClick }) {
       className={`note-learnt absolute z-10 top-0.5 right-0 pl-2 ${buttonClass(learnt ? "ghost-success" : "ghost", "sm")}`}
     >
       <CheckCircle done={learnt} className="w-4 h-4" />
-      {learnt ? "Learnt" : "Mark as learnt"}
+      <span>{learnt ? "Learnt" : "Mark as learnt"}</span>
     </button>
   );
 }

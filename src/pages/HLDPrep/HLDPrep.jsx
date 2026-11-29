@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { MobileReadingBar, useMobileLayout } from "../../components/MobileNavigation";
 import PageSkeleton from "../../components/PageSkeleton";
 import { motion, AnimatePresence } from "framer-motion";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
@@ -19,6 +20,8 @@ const ROW = GLASS_PANEL;
 const ACCENTS = [{ dot: "", ring: "", halo: "", bar: "" }];
 
 const HLDPrep = () => {
+  const mobile = useMobileLayout();
+  const listRef = useRef(null);
   // Already known when the page is opened after the app has loaded.
   const [authReady, setAuthReady] = useState(() => getAuthState() !== "unknown");
 
@@ -82,8 +85,8 @@ const HLDPrep = () => {
   if (!authReady) return <PageSkeleton />;
 
   return (
-    <PageShell>
-      <div className="min-h-screen flex justify-center px-3">
+    <PageShell className="practice-page">
+      <div ref={listRef} className="min-h-screen flex justify-center px-3">
         <div className="w-full sm:w-11/12 lg:w-5/6 xl:w-3/4 2xl:w-2/3">
 
           {/* ── Header ── */}
@@ -171,6 +174,7 @@ const HLDPrep = () => {
           </p>
         </div>
       </div>
+      {mobile && visibleTiers.length > 0 && <MobileReadingBar scope={listRef} title="HLD" outlineLabel="Find a problem" />}
     </PageShell>
   );
 };
@@ -240,7 +244,8 @@ function ProblemRow({ problem, isDone, isStarred, isNext, onToggleDone, onToggle
     <div>
       <div
         onClick={() => setOpen((s) => !s)}
-        className={`group flex items-center gap-2.5 rounded-lg px-3 py-2.5 cursor-pointer transition-all ${
+        data-reader-heading={problem.title}
+        className={`practice-row group flex items-center gap-2.5 rounded-lg px-3 py-2.5 cursor-pointer transition-all ${
           isDone
             ? "bg-accent-subtle border border-line "
             : `${ROW} hover:border-line-strong      `

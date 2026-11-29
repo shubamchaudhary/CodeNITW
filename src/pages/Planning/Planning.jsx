@@ -613,7 +613,7 @@ function DayCard({
     >
       {isOver && !isDragging && <div className="h-0.5 bg-accent rounded-full mb-1 -mt-0.5" />}
       <div className={`rounded-lg ${GLASS_ROW} overflow-hidden ${complete ? "opacity-75" : ""}`}>
-        <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 cursor-pointer select-none" onClick={onToggleOpen}>
+        <div className="planner-task flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 cursor-pointer select-none" onClick={onToggleOpen}>
           <span className="hidden sm:flex text-line-strong cursor-grab active:cursor-grabbing shrink-0" onMouseDown={(e) => e.stopPropagation()}>
             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 16 16"><circle cx="5" cy="3" r="1.2" /><circle cx="11" cy="3" r="1.2" /><circle cx="5" cy="8" r="1.2" /><circle cx="11" cy="8" r="1.2" /><circle cx="5" cy="13" r="1.2" /><circle cx="11" cy="13" r="1.2" /></svg>
           </span>
@@ -1643,7 +1643,7 @@ const Planning = () => {
           )}
 
           <div className="mt-8 mb-4 px-2">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div className="planner-overview flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <h1 className="text-[32px] leading-10 font-semibold tracking-[-0.02em] text-fg">Planning</h1>
               <div className="flex items-center gap-3">
                 <div className="text-right">
@@ -1664,8 +1664,8 @@ const Planning = () => {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 mb-3 px-2 relative">
-            <button onClick={() => setCurrent(addDays(current, -1))} className={`px-3 py-1.5 rounded-lg border border-line bg-canvas ${LIGHT_BUTTON} text-fg-muted hover:border-line-strong hover:text-fg text-sm font-semibold transition-all`}>&lsaquo;</button>
+          <div className="planner-day flex items-center justify-between gap-2 mb-3 px-2 relative">
+            <button aria-label="Previous day" onClick={() => setCurrent(addDays(current, -1))} className={`px-3 py-1.5 rounded-lg border border-line bg-canvas ${LIGHT_BUTTON} text-fg-muted hover:border-line-strong hover:text-fg text-sm font-semibold transition-all`}>&lsaquo;</button>
 
             <div className="relative text-center">
               <button onClick={() => setCalOpen(!calOpen)} className="group">
@@ -1684,7 +1684,7 @@ const Planning = () => {
               {!isToday && (
                 <button onClick={() => setCurrent(today)} className={`px-3 py-1.5 rounded-lg border ${LIGHT_BUTTON} text-sm font-medium`}>Today</button>
               )}
-              <button onClick={() => setCurrent(addDays(current, 1))} className={`px-3 py-1.5 rounded-lg border border-line bg-canvas ${LIGHT_BUTTON} text-fg-muted hover:border-line-strong hover:text-fg text-sm font-semibold transition-all`}>&rsaquo;</button>
+              <button aria-label="Next day" onClick={() => setCurrent(addDays(current, 1))} className={`px-3 py-1.5 rounded-lg border border-line bg-canvas ${LIGHT_BUTTON} text-fg-muted hover:border-line-strong hover:text-fg text-sm font-semibold transition-all`}>&rsaquo;</button>
             </div>
           </div>
 

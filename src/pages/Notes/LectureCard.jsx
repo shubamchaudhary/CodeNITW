@@ -10,7 +10,7 @@ const LecturePlayer = lazy(() => import("./LecturePlayer"));
 export function LectureCard({ id, minutes, section, sectionLabel }) {
   const [open, setOpen] = useState(false);
   return (
-    <section className="mt-6 rounded-lg border border-line bg-canvas overflow-hidden">
+    <section data-reader-heading="Lecture" className="mt-6 rounded-lg border border-line bg-canvas overflow-hidden">
       <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 bg-surface-subtle ${open ? "border-b border-line" : ""}`}>
         <span className="text-fg-subtle">
           <Icon.play />

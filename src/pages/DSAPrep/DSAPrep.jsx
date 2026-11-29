@@ -7,6 +7,7 @@ import { DSA_TOPICS, DSA_TOTAL, DSA_PRIORITIES, DSA_PRIORITY_CONFIG, DSA_PROBLEM
 import NextProblemPicker from "./NextProblemPicker";
 import { GLASS, GLASS_PANEL, GLASS_TRACK, SEGMENT_ON, SEGMENT_OFF, LIGHT_LIFT, LIGHT_BUTTON } from "../../components/glass";
 import PageShell from "../../components/PageShell";
+import { MobileReadingBar, useMobileLayout } from "../../components/MobileNavigation";
 import { Icon } from "../../components/ui";
 import { isOwner } from "../../components/OwnerRoute";
 import { requireAuth, getAuthState } from "../../Data/authGate";
@@ -41,6 +42,8 @@ const ROW = GLASS_PANEL;
 const ACCENTS = [{ dot: "", ring: "", halo: "", bar: "" }];
 
 const DSAPrep = () => {
+  const mobile = useMobileLayout();
+  const listRef = useRef(null);
   // Already known when the page is opened after the app has loaded.
   const [authReady, setAuthReady] = useState(() => getAuthState() !== "unknown");
   // Priorities (P0/P1/…) are the owner's own research, shown to no one else.
@@ -192,8 +195,8 @@ const DSAPrep = () => {
   const showImport = !bannerHidden && hasLegacyPersonalPlanData() && !isPersonalPlanMigrated();
 
   return (
-    <PageShell>
-      <div className="min-h-screen flex justify-center px-3">
+    <PageShell className="practice-page">
+      <div ref={listRef} className="min-h-screen flex justify-center px-3">
         <div className="w-full sm:w-11/12 lg:w-5/6 xl:w-3/4 2xl:w-2/3">
 
           {/* ── Header ── */}
@@ -306,6 +309,7 @@ const DSAPrep = () => {
             <div className="space-y-2.5">
               {visibleTopics.map((topic, i) => (
                 <TopicCard
+                  mobile={mobile}
                   showP0Badge={owner && filter !== "P0"}
                   showPriority={owner}
                   key={topic.topic}
@@ -327,6 +331,8 @@ const DSAPrep = () => {
           )}
         </div>
       </div>
+      {mobile && visibleTopics.length > 0 && <MobileReadingBar scope={listRef} title="DSA" outlineLabel="Find a topic"
+        onJump={(el) => setSelectedTopic(el.dataset.readerHeading)} />}
     </PageShell>
   );
 };
@@ -343,7 +349,10 @@ function StatPill({ label, value, sub, accent = "text-fg  " }) {
   );
 }
 
-function TopicCard({ topic, accent, isOpen, onToggle, solved, starred, notes, plannedToday, showP0Badge, showPriority, onToggleSolved, onToggleStar, onNoteChange, onTogglePlanned }) {
+function TopicCard({ mobile, topic, accent, isOpen, onToggle, solved, starred, notes, plannedToday, showP0Badge, showPriority, onToggleSolved, onToggleStar, onNoteChange, onTogglePlanned }) {
+  // A jump to a later topic needs its final position as soon as it opens.
+  const Presence = mobile ? React.Fragment : AnimatePresence;
+  const Panel = mobile ? "div" : motion.div;
   const done = topic.problems.filter((p) => solved[p.id]).length;
   const pct = topic.problems.length ? (100 * done) / topic.problems.length : 0;
   const queued = topic.problems.filter((p) => plannedToday.has(p.id)).length;
@@ -355,7 +364,7 @@ function TopicCard({ topic, accent, isOpen, onToggle, solved, starred, notes, pl
 
   return (
     <div className={`rounded-lg ${CARD} overflow-hidden transition-all ${LIGHT_LIFT}`}>
-      <div data-tour-dsa-topic={topic.topic} className="flex items-center gap-3 px-4 sm:px-5 py-3.5 cursor-pointer select-none" onClick={onToggle}>
+      <div data-reader-heading={topic.topic} data-tour-dsa-topic={topic.topic} className="flex items-center gap-3 px-4 sm:px-5 py-3.5 cursor-pointer select-none" onClick={onToggle}>
         <div className="flex-1 min-w-0">
           <h2 className="text-[13.5px] font-semibold text-fg-muted truncate">{topic.topic}</h2>
         </div>
@@ -386,9 +395,9 @@ function TopicCard({ topic, accent, isOpen, onToggle, solved, starred, notes, pl
         </div>
       </div>
 
-      <AnimatePresence>
+      <Presence>
         {isOpen && (
-          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.25 }} className="overflow-hidden">
+          <Panel {...(mobile ? {} : { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: { duration: 0.25 } })} className="overflow-hidden">
             <div className="border-t border-line px-2 sm:px-3 py-3 space-y-2" onClick={(e) => e.stopPropagation()}>
               {topic.problems.map((p) => (
                 <QuestionRow
@@ -407,9 +416,9 @@ function TopicCard({ topic, accent, isOpen, onToggle, solved, starred, notes, pl
                 />
               ))}
             </div>
-          </motion.div>
+          </Panel>
         )}
-      </AnimatePresence>
+      </Presence>
     </div>
   );
 }
@@ -452,7 +461,7 @@ function QuestionRow({ problem, showPriority, topicName, isSolved, isStarred, is
     <div>
       <div
         onClick={() => setShowNotes((s) => !s)}
-        className={`group flex items-center gap-2.5 rounded-lg px-3 py-2.5 cursor-pointer transition-all ${
+        className={`practice-row group flex items-center gap-2.5 rounded-lg px-3 py-2.5 cursor-pointer transition-all ${
           isSolved
             ? "bg-accent-subtle border border-line "
             : `${ROW} hover:border-line-strong      `

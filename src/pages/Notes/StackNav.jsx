@@ -4,6 +4,7 @@ import { requireAuth } from "../../Data/authGate";
 import { loadJSON, saveJSON } from "../../Data/planStore";
 import { recordNow } from "../../Data/noteHistory";
 import { ProgressBar, Segmented, PriorityTag, buttonClass } from "../../components/ui";
+import { MobileSearch } from "../../components/MobileNavigation";
 
 // The left column of the notes page: every topic of the stack, grouped by
 // section, with a tick for what's done — the course outline you'd find on a
@@ -19,8 +20,13 @@ function loadNavPrefs(stackKey) {
   }
 }
 
-export default function StackNav({ stack, activeId, completed, planned, onPick }) {
+export default function StackNav({ stack, activeId, completed, planned, onPick, mobile = false }) {
   const [prefs, setPrefs] = useState(() => loadNavPrefs(stack.key));
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(() => ({
+    [stack.sections.find((s) => s.topics.some((t) => t.id === activeId))?.key]: true,
+  }));
+  const search = query.trim().toLowerCase();
   const listRef = useRef(null);
 
   useEffect(() => setPrefs(loadNavPrefs(stack.key)), [stack.key]);
@@ -35,9 +41,12 @@ export default function StackNav({ stack, activeId, completed, planned, onPick }
   const sections = useMemo(
     () =>
       stack.sections
-        .map((s) => ({ ...s, shown: filter ? s.topics.filter((t) => stack.matchFilter(t, filter)) : s.topics }))
+        .map((s) => ({ ...s, shown: s.topics.filter((t) =>
+          (!filter || stack.matchFilter(t, filter)) &&
+          (!search || `${s.label} ${t.id} ${t.title}`.toLowerCase().includes(search))
+        ) }))
         .filter((s) => s.shown.length),
-    [stack, filter]
+    [stack, filter, search]
   );
 
   const total = stack.topics.length;
@@ -57,10 +66,11 @@ export default function StackNav({ stack, activeId, completed, planned, onPick }
   }, [activeId]);
 
   return (
-    <div className="h-full flex flex-col">
+    <div className={`h-full flex flex-col ${mobile ? "mobile-topic-picker" : ""}`}>
+      {mobile && <MobileSearch label="Find a topic" value={query} onChange={setQuery} />}
       <div className="px-4 pt-5 pb-4 border-b border-line">
         <div className="flex items-baseline justify-between">
-          <p className="text-[14px] font-semibold text-fg">{stack.label}</p>
+          <p className="text-[14px] font-semibold text-fg">{mobile ? "Topics completed" : stack.label}</p>
           <span className="font-mono text-[12px] font-medium tabular-nums text-fg-subtle">
             {done}/{total}
           </span>
@@ -80,12 +90,13 @@ export default function StackNav({ stack, activeId, completed, planned, onPick }
 
       <nav ref={listRef} className="note-toc flex-1 overflow-y-auto p-2">
         {sections.map((s) => {
-          const open = s.key === activeSection || !prefs.collapsed[s.key];
+          const open = mobile ? !!search || !!expanded[s.key] : s.key === activeSection || !prefs.collapsed[s.key];
           const sDone = s.topics.filter((t) => completed[t.id]).length;
           return (
             <div key={s.key} className="mb-1">
               <button
-                onClick={() => save({ ...prefs, collapsed: { ...prefs.collapsed, [s.key]: open } })}
+                onClick={() => mobile ? setExpanded({ ...expanded, [s.key]: !open }) : save({ ...prefs, collapsed: { ...prefs.collapsed, [s.key]: open } })}
+                disabled={mobile && !!search}
                 aria-expanded={open}
                 className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-surface-hover transition-colors"
               >
@@ -135,6 +146,7 @@ export default function StackNav({ stack, activeId, completed, planned, onPick }
             </div>
           );
         })}
+        {mobile && !sections.length && <p className="mobile-empty">No matching topics.</p>}
       </nav>
     </div>
   );

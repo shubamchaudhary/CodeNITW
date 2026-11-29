@@ -10,7 +10,7 @@ import { ProgressBar, buttonClass } from "./ui";
 export default function ProgressStrip({ pct, label = null, className = "top-0", style, children }) {
   return (
     <div
-      className={`sticky z-20 bg-canvas border-b border-line ${className}`}
+      className={`reading-progress sticky z-20 bg-canvas border-b border-line ${className}`}
       style={style}
     >
       <div className="px-4 sm:px-8 lg:px-16 py-1.5 flex items-center gap-4 min-h-[44px]">
