@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from "react";
+import { useSearchParams } from "react-router-dom";
 import PageSkeleton from "../../components/PageSkeleton";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { toast } from "react-toastify";
@@ -98,10 +99,13 @@ const TABS = [
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function JobTracker() {
   // ?tab=openings opens a tab directly (the job finder's "Connect to your site" uses it).
-  const [activeTab, setActiveTab] = useState(() => {
-    const t = new URLSearchParams(window.location.search).get("tab");
-    return TABS.some((x) => x.id === t) ? t : "pipeline";
-  });
+  const [params, setParams] = useSearchParams();
+  const activeTab = params.get("tab") || "pipeline";
+  const setActiveTab = (tab) => {
+    const next = new URLSearchParams(params);
+    next.set("tab", tab);
+    setParams(next);
+  };
   const [state, setState] = useState(loadState);
   const [user, setUser] = useState(undefined); // undefined while auth loads
   const owner = isOwner(user);
