@@ -17,6 +17,7 @@ import { auditSave } from './audit.js';
 import { payKey, confidentPay } from './pay-lib.js';
 import { RATE, profileSummary, buildInput, requestBody, payRequestBody, firstJson, payFromAnswer, dbgOf, normText, outputText, usageOf, scoreRating, rateHash, keyHint, parseWait, scrub } from './rate-lib.js';
 import { byParser, RULES_VERSION } from './jobs-lib.js';
+import { withinFinderWeek } from './finder-window.js';
 import { finderRequest, finderVerdict } from './finder-rating.js';
 
 const ext = globalThis.browser ?? globalThis.chrome;
@@ -322,13 +323,19 @@ export function startRater(queue, ctx) {
   const pick = () => {
     if (capped()) return null; // the day's calls are used: the rest wait for tomorrow
     let best = -1;
+    let expired = null;
+    const now = Date.now();
     for (let i = 0; i < queue.length; i++) {
       const it = queue[i];
       if (inflight.has(it.id) || deferred.has(it.id) || (payBusy.size && payBusy.has(payKey(it.job && it.job.company)))) continue;
-      if (it.joint) return it;
+      if (it.joint) {
+        if (withinFinderWeek({ postedTime: it.post }, now)) return it;
+        expired ??= it;
+        continue;
+      }
       if (best < 0 || byParser(it.p || {}, queue[best].p || {}) < 0) best = i;
     }
-    return best < 0 ? null : queue[best];
+    return best < 0 ? expired : queue[best];
   };
   const drop = (item) => {
     const i = queue.indexOf(item);

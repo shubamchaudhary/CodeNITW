@@ -7,6 +7,7 @@ import { GLASS, GLASS_TRACK, SEGMENT_ON, SEGMENT_OFF } from "../../components/gl
 import { normalizeUrl } from "./shared";
 // The low-pay employers the radar and the job finder leave out (IT services and consulting firms).
 import { lowPayMatch } from "../../../extensions/naukri-refresher/low-pay.js";
+import { FINDER_DAYS, finderPostedTime, withinFinderWeek } from "../../../extensions/naukri-refresher/finder-window.js";
 import { jobKeys, roleKey } from "./jobKeys";
 
 // Owner-only feed from the job radar (scripts/radar/run.mjs). The radar runs on
@@ -93,12 +94,8 @@ const PAY_CLS = {
 };
 
 // The finder uploads rated Backend and AI candidates. The tracker shows available recent jobs.
-const WINDOW_HOURS = 48;
-const SHOW_TOP = 100; // "Apply" on Naukri: the top 100 a list (Naukri takes 50 applies a day per account)
-const SITE_BATCH = 60; // "Apply on company site": every one, 60 cards at a time
-const HOUR_MS = 3600000;
-// When a finder opening was posted: Naukri's own time, else when the finder first stored it.
-const postedMs = (o) => o.postedTime || o.firstSeen || o.openedAt || 0;
+const NAUKRI_BATCH = 100;
+const SITE_BATCH = 60;
 // Highest JD match first. A JD that names only a few technologies says little about the fit, so
 // those come after the ones that name enough, and one naming none comes last; the rank (title,
 // experience, pay, company rating) breaks ties.
@@ -498,6 +495,7 @@ function OpeningCard({ o, isNew, onSkip, onApply }) {
 // names, then press Applied (it goes into the pipeline as applied today).
 function FinderCard({ o, n, onSkip, onApplied }) {
   const years = yearsText(o);
+  const posted = finderPostedTime(o);
   const profile = PROFILES.find((p) => p.id === o.profile) || PROFILES[0];
   // How many of the technologies its JD asks for are yours (or its card's chips, when the page couldn't be read).
   const skills = o.fewSkills
@@ -529,7 +527,7 @@ function FinderCard({ o, n, onSkip, onApplied }) {
             ★ {o.rating}
           </span>
         )}
-        <span className="ml-auto shrink-0 text-[10px] text-fg-subtle">{hoursAgo(o.postedTime) || "today"}</span>
+        <time dateTime={new Date(posted).toISOString()} title={new Date(posted).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) + " IST"} className="ml-auto shrink-0 text-[10px] text-fg-subtle">{hoursAgo(posted)}</time>
       </div>
 
       <a
@@ -679,7 +677,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   // Naukri account), else the one picked last time on this device.
   const [profileChoice, setProfileChoice] = useState(null);
   const [applyTab, setApplyTab] = useState(null); // ⭐ Naukri: "naukri" | "company" once you pick one; until then whichever list has jobs
-  const [siteShown, setSiteShown] = useState(SITE_BATCH);
+  const [extraFinderCards, setExtraFinderCards] = useState(0);
   const [savedProfile] = useState(readProfile);
   const extScope = finderExt?.present && (finderExt.scope === "backend" || finderExt.scope === "ai") ? finderExt.scope : null;
   const profileTab = profileChoice || extScope || savedProfile || "backend";
@@ -721,18 +719,22 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   // The ones still to decide: not skipped, not already in the pipeline, and
   // through the filters. Highest score first (newest first among equal
   // scores), or most recent first (the API's order).
-  // Each job shows in one view only. The job finder's Naukri jobs from the last 48 hours are the
+  // Each job shows in one view only. The job finder's Naukri jobs from the last week are the
   // ⭐ Naukri view; 📡 All openings leaves those out, the finder's older Naukri-only jobs, and any
   // other copy of a ⭐ Naukri job (another board, or the radar's own Naukri search), matched by
   // Naukri id, link, or company and title (jobKeys.js). A job already in your pipeline under the
   // same company and title stays out of both.
-  const hour = Math.floor(Date.now() / HOUR_MS); // recomputed as the window moves on
+  const [windowNow, setWindowNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = setInterval(() => setWindowNow(Date.now()), 60_000);
+    return () => clearInterval(tick);
+  }, []);
   const naukri = useMemo(() => {
-    const since = Date.now() - WINDOW_HOURS * HOUR_MS;
-    const list = openings.filter((o) => o.finder === "naukri" && postedMs(o) >= since && (o.ai?.v >= 4 || !lowPayMatch(o.company)));
+    const now = Date.now();
+    const list = openings.filter(o => o.finder === "naukri" && withinFinderWeek(o, now) && (o.ai?.v >= 4 || !lowPayMatch(o.company)));
     return { list, ids: new Set(list.map((o) => o.id)), keys: new Set(list.flatMap(jobKeys)) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openings, hour]);
+  }, [openings, windowNow]);
   const taken = (o) => queuedUrls.has(urlOf(o)) || (!!takenRoles && takenRoles.has(roleKey(o.company, o.title)));
 
   const shown = useMemo(() => {
@@ -766,8 +768,8 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   const sources = useMemo(() => [...new Set(openings.flatMap((o) => o.sources || [o.source]))], [openings]);
   const hiddenCount = openings.filter((o) => hidden[o.id]).length;
 
-  // The job finder's Naukri jobs from the last 48 hours, per list, highest AI rating first. Ones
-  // you've taken (applied, in the pipeline) or skipped are left out; the top SHOW_TOP of the rest show.
+  // The job finder's Naukri jobs from the last week, per list, highest AI rating first. Ones
+  // you've taken (applied, in the pipeline) or skipped are left out.
   const finder = useMemo(() => {
     const out = {};
     for (const p of PROFILES) {
@@ -786,8 +788,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
         if (hidden[o.id] || dismissedUrls.has(urlOf(o))) g.skipped = true;
         if (taken(o)) g.taken = true;
       }
-      // Two lists per account: "Apply" on Naukri (it takes 50 applies a day per account, so the top
-      // SHOW_TOP show) and "Apply on company site" (as many as there are).
+      // Each account has a list for each application channel.
       const live = groups.filter((g) => !g.skipped);
       const part = (company) => {
         const mine = live.filter((g) => (g.best.apply === "company") === company);
@@ -795,8 +796,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
         const matches = open.filter(finderMatch);
         const review = open.length - matches.length;
         const left = reviewFinder ? open.filter((o) => !finderMatch(o)) : matches;
-        const top = company ? left : left.slice(0, SHOW_TOP);
-        return { found: mine.length, done: mine.length - open.length, rated: left.filter((o) => aiScore(o) > 0).length, review, list: top, more: left.length - top.length };
+        return { found: mine.length, done: mine.length - open.length, rated: left.filter((o) => aiScore(o) > 0).length, review, list: left };
       };
       const naukriPart = part(false);
       const sitePart = part(true);
@@ -933,9 +933,9 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
       <Chip
         on={mode === "naukri"}
         onClick={() => setMode("naukri")}
-        title={`The job finder's Naukri jobs from the last ${WINDOW_HOURS} hours that you haven't taken: the top ${SHOW_TOP} per list, highest AI rating first`}
+        title={`Available finder openings posted in the last ${FINDER_DAYS} days, highest rating first`}
       >
-        ⭐ Naukri, last {WINDOW_HOURS} hours ({PROFILES.reduce((n, p) => n + finder[p.id].naukri.list.length + finder[p.id].company.list.length, 0)})
+        ⭐ Naukri, last {FINDER_DAYS} days ({PROFILES.reduce((n, p) => n + finder[p.id].naukri.list.length + finder[p.id].company.list.length, 0)})
       </Chip>
       <Chip on={mode === "all"} onClick={() => setMode("all")} title="Every opening the radar keeps (15 days)">
         📡 All openings ({shown.length})
@@ -946,11 +946,21 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   if (mode === "naukri") {
     const fs = radar.finderSummary;
     const lists = finder[profileTab] || finder.backend;
+    const reviewCount = PROFILES.reduce((n, p) => n + finder[p.id].naukri.review + finder[p.id].company.review, 0);
+    const toggleReview = () => {
+      if (!reviewFinder && !lists.naukri.review && !lists.company.review) {
+        const available = PROFILES.find(p => finder[p.id].naukri.review || finder[p.id].company.review);
+        if (available) setProfileTab(available.id);
+      }
+      setApplyTab(null);
+      setReviewFinder(v => !v);
+    };
     // Opens on "Apply on Naukri", or on the company-site list when that one is empty and this isn't.
     const tabKey = applyTab || (lists.naukri.list.length === 0 && lists.company.list.length > 0 ? "company" : "naukri");
     const cur = lists[tabKey];
     const onSite = tabKey === "company";
-    const visible = onSite ? cur.list.slice(0, siteShown) : cur.list;
+    const batchSize = onSite ? SITE_BATCH : NAUKRI_BATCH;
+    const visible = cur.list.slice(0, batchSize + extraFinderCards);
     // When each browser's finder last sent: one per list it searches for (two browsers, two accounts).
     const runs = radar.finderRuns || {};
     const sent = ["backend", "ai", "both"]
@@ -972,7 +982,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
       <div>
         {modeSwitch}
         <div className="mb-3">
-          <h2 className="text-lg font-semibold text-brand-fg">⭐ Naukri, last {WINDOW_HOURS} hours</h2>
+          <h2 className="text-lg font-semibold text-brand-fg">⭐ Naukri, last {FINDER_DAYS} days</h2>
           <div className="text-xs text-fg-subtle">
             {loading ? "Refreshing…" : error ? `Refresh failed (${error})` : loadedAt ? `Loaded ${minutesAgo(loadedAt)}` : ""}
             {!loading && (
@@ -1005,7 +1015,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
             <Chip
               on={!onSite}
               onClick={() => setApplyTab("naukri")}
-              title={`Jobs you apply to on Naukri itself. Naukri takes 50 applies a day per account, so the top ${SHOW_TOP} show, highest rating first.`}
+              title="Jobs you apply to on Naukri, highest rating first"
             >
               Apply on Naukri · {lists.naukri.list.length}
             </Chip>
@@ -1016,9 +1026,9 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
           <span className="text-xs text-fg-subtle">
             {cur.done} taken · {cur.rated} rated
           </span>
-          {(cur.review > 0 || reviewFinder) && (
-            <button onClick={() => setReviewFinder((v) => !v)} className="text-xs font-semibold text-accent-fg hover:underline">
-              {reviewFinder ? "Back to matches" : "Review other candidates (" + cur.review + ")"}
+          {(reviewCount > 0 || reviewFinder) && (
+            <button onClick={toggleReview} className="text-xs font-semibold text-accent-fg hover:underline">
+              {reviewFinder ? "Back to matches" : "Review other candidates (" + reviewCount + ")"}
             </button>
           )}
           {hiddenCount > 0 && (
@@ -1052,7 +1062,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
                 ? onSite
                   ? "No company-site jobs on this list right now: they're all applied on Naukri."
                   : "No Naukri-apply jobs on this list right now: they're all applied on the company's site."
-              : "No jobs on this list from the last 48 hours yet. The job finder (in the Naukri Refresher extension) runs every day around 17:00 IST, until it has read every listing of the last 48 hours, and sends what it keeps as it goes."}
+              : `No available openings for this profile from the past ${FINDER_DAYS} days. The finder checks new listings from the last 48 hours and uploads results as they are scored.`}
           </div>
         ) : (
           <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -1071,15 +1081,10 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
             </AnimatePresence>
           </div>
         )}
-        {cur.more > 0 && (
-          <div className="mt-3 text-xs text-fg-subtle text-center">
-            {cur.more} more on this list beyond the top {SHOW_TOP}; they move up as you take or skip these.
-          </div>
-        )}
-        {onSite && visible.length < cur.list.length && (
+        {visible.length < cur.list.length && (
           <div className="mt-3 text-center">
-            <button onClick={() => setSiteShown((n) => n + SITE_BATCH)} className="text-xs font-semibold text-accent-fg hover:underline">
-              Show {Math.min(SITE_BATCH, cur.list.length - visible.length)} more of {cur.list.length - visible.length}
+            <button onClick={() => setExtraFinderCards(n => n + batchSize)} className="text-xs font-semibold text-accent-fg hover:underline">
+              Show {Math.min(batchSize, cur.list.length - visible.length)} more of {cur.list.length - visible.length}
             </button>
           </div>
         )}

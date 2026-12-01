@@ -2,6 +2,7 @@
 // Run: node --test extensions/naukri-refresher-dev/
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { recoverFinderWeek } from '../naukri-refresher/jobs.js';
 import {
   RULES, FINDER_LIMITS, SEARCHES, RUN_HOURS, searchUrl, searchesFor, trackerDay, nextFinderRun, normalizeJob, postedAgeH, postedTimeOf, parseYears,
   parseLakhs, parsePay, titleCheck, mySkills, chipCheck, cardCheck, jdSections, jdCheck, cardOnly, htmlToText, rankOf, toOpening, payLabel,
@@ -13,6 +14,20 @@ const D = 24 * H;
 const IST = 5.5 * H;
 // 2026-11-20 14:00 IST
 const NOW = Date.UTC(2026, 10, 20, 8, 30);
+
+test('weekly recovery waits for a compatible site and requeues only eligible cached decisions once', async () => {
+  const cache = (id, days, extra = {}) => ({ keep: true, o: { openingId: id, postedTime: NOW - days * D, ai: { v: 5 }, ...extra } });
+  const memo = { a: cache('a', 1), b: cache('b', 7), c: cache('c', 8), d: cache('d', 2, { ai: { v: 4 } }),
+    e: cache('e', 2), f: cache('f', 3), g: { keep: false }, h: cache('h', 2, { ai: { v: 5, rej: true } }) };
+  const st = { memo, pending: [memo.e.o], unsend: [{ openingId: 'f' }] };
+  await recoverFinderWeek(st, { resetAt: 0 }, NOW);
+  assert.equal(st.pending.length, 1);
+  await recoverFinderWeek(st, { keepDays: 7 }, NOW, () => null);
+  assert.deepEqual(st.pending.map(o => o.openingId), ['e', 'a', 'b']);
+  st.pending = [];
+  await recoverFinderWeek(st, { keepDays: 7 }, NOW);
+  assert.deepEqual(st.pending, []);
+});
 
 let n = 100000000000;
 const job = (over = {}) => ({
@@ -318,7 +333,7 @@ test("the parser's order: JD match first, few-skills JDs after, then no-skills o
 
 test('rules are the agreed ones', () => {
   assert.equal(RULES.maxAgeH, 48, 'the last 48 hours ("2 days ago" is out)');
-  assert.equal(RULES.showHours, 48);
+  assert.equal(RULES.showHours, 7 * 24);
   assert.equal(RULES.showTop, 100, 'your site shows the top 100 per list, highest rating first');
   assert.equal(RULES.minPayL, 18);
   assert.equal(RULES.maxMinYears, 2.5);

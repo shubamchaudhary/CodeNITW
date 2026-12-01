@@ -91,7 +91,7 @@ test('the snapshot goes over as many documents as it needs, and parts from diffe
 test("a finder upload: known openings updated, new ones created, old ones pruned, all from the snapshot", () => {
   const current = [
     stored('acme:111', NOW - DAY, { finder: 'naukri', title: 'Old title' }),
-    stored('old-co:222', NOW - 4 * DAY, { finder: 'naukri' }), // a finder opening past its 3 days
+    stored('old-co:222', NOW - 8 * DAY, { finder: 'naukri' }),
     stored('radar-co:333', NOW - 5 * DAY), // the radar's, kept 15 days
     stored('ancient:444', NOW - 16 * DAY),
   ];
@@ -118,7 +118,7 @@ test('a stored opening the snapshot missed is updated, never duplicated; the wri
   const plan = planFinderUpload({ current: [], found, incoming: upload([opening('Acme', '111')]), now: NOW });
   assert.deepEqual(plan.counts, { created: 0, updated: 1, tooOld: 0, removed: 0, deleted: 0 });
   assert.equal(plan.openings.length, 1);
-  const old = Array.from({ length: 50 }, (_, i) => stored(`o${i}:${i}`, NOW - 5 * DAY, { finder: 'naukri' }));
+  const old = Array.from({ length: 50 }, (_, i) => stored(`o${i}:${i}`, NOW - 8 * DAY, { finder: 'naukri' }));
   const tight = planFinderUpload({ current: old, incoming: upload([opening('A', '1'), opening('B', '2')]), now: NOW, room: 12 });
   assert.equal(tight.writes.length, 12);
   assert.equal(tight.counts.deleted, 10);
@@ -127,6 +127,27 @@ test('a stored opening the snapshot missed is updated, never duplicated; the wri
   const ais = Object.fromEntries(bad.openings.map((o) => [o.company, o.ai]));
   assert.equal(ais.A, undefined, 'a rating out of 1–100 is not stored');
   assert.deepEqual([ais.B.s, ais.B.have, ais.B.thin], [55, [], false]);
+});
+
+test('weekly finder retention follows posting time on late uploads, stored jobs and reposts', () => {
+  const posted = NOW - 7 * DAY;
+  const incoming = upload([
+    opening('Six days', '1', { postedTime: posted + DAY }),
+    opening('Boundary', '2', { postedTime: posted }),
+    opening('Late', '3', { postedTime: posted - 1 }),
+  ]);
+  const current = [
+    stored('reposted:4', NOW - 16 * DAY, { finder: 'naukri', postedTime: NOW - DAY }),
+    stored('late-rating:5', NOW, { finder: 'naukri', postedTime: posted - 1 }),
+    stored('legacy:6', NOW - 6 * DAY, { finder: 'naukri' }),
+  ];
+  const initial = planFinderUpload({ current, incoming, now: NOW });
+  assert.deepEqual(initial.openings.map(o => o.openingId).sort(), ['1', '2', '4', '6']);
+  assert.equal(initial.counts.tooOld, 1);
+  assert.equal(initial.counts.deleted, 1);
+  const retry = planFinderUpload({ current: initial.openings, incoming, now: NOW + 1 });
+  assert.deepEqual(retry.openings.map(o => o.openingId).sort(), ['1', '4', '6']);
+  assert.equal(retry.counts.tooOld, 2);
 });
 
 test('every opening in one answer goes gzipped when it is large and the browser takes gzip', async () => {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { finderEligibility, finderOpening, finderSalary } from '../naukri-refresher/jobs-lib.js';
-import { finderRequest, finderVerdict } from '../naukri-refresher/finder-rating.js';
+import { finderRequest, finderVerdict, recoveredFinderTrace } from '../naukri-refresher/finder-rating.js';
 import { pruneQueue, startRater } from '../naukri-refresher/rate.js';
 import { RATE } from '../naukri-refresher/rate-lib.js';
 import { listing, TEST_RESUME } from './mock-naukri.mjs';
@@ -14,6 +14,16 @@ const summaries = { backend: 'Documented skills: Java, Spring Boot, Apache Kafka
 const item = { id: 'one', joint: true, job: { title: 'Software Engineer', company: 'Acme' }, skills: [], text: 'Build Spring Boot services and support the Angular team.' };
 const answer = { primary: 'java_backend', score: 85, reason: 'Spring Boot services are the main responsibility.',
   duties: [1], stack: [{ line: 1, terms: ['Spring Boot'] }] };
+
+test('restored tracker traces contain the original listing and answer with both summaries redacted', () => {
+  const p = finderRequest('model', summaries, item).messages[0].content;
+  const dbg = { p, m: 'model', o: JSON.stringify(answer), t: now };
+  const opening = { ...item.job, ai: { t: now } };
+  const expected = finderRequest('model', { backend: '[Backend profile summary]', ai: '[AI profile summary]' }, item);
+  assert.deepEqual(recoveredFinderTrace(opening, dbg), { ...dbg, p: expected.messages[0].content });
+  assert.equal(recoveredFinderTrace({ ...opening, company: 'Another' }, dbg), undefined);
+  assert.equal(recoveredFinderTrace(opening, { ...dbg, t: now - hour }), undefined);
+});
 
 test('Naukri admits each dated eligible card regardless of its salary, title, company or chips', () => {
   for (const experience of ['0-2 Yrs', '2-6 Yrs', '2+ years', 'up to 3 years', '1 year to 4 years', 'minimum 1 year', '']) {
@@ -160,7 +170,8 @@ test('the backlog survives quota and the 48-hour discovery window, including job
 });
 
 test('five keys share distinct jobs, invalid evidence stays queued, exact prompts survive and unrelated jobs can finish', async t => {
-  const jobs = Array.from({ length: 10 }, (_, i) => ({ ...item, id: String(i), job: { ...item.job, title: 'Role ' + i } }));
+  const jobs = Array.from({ length: 10 }, (_, i) => ({ ...item, id: String(i),
+    post: now - (i < 5 ? 8 : 1) * 24 * hour, job: { ...item.job, title: 'Role ' + i } }));
   const requests = [];
   const seen = [];
   const errors = [];
@@ -179,6 +190,7 @@ test('five keys share distinct jobs, invalid evidence stays queued, exact prompt
   await rater.drain(2000);
   assert.equal(new Set(requests.map(x => x.key)).size, 5);
   assert.equal(requests.length, 10);
+  assert.deepEqual(requests.slice(0, 5).map(x => x.id).sort(), ['5', '6', '7', '8', '9'], 'rate visible jobs before expired backlog');
   assert.deepEqual(jobs.map(x => x.id).sort(), ['0', '1', '2', '3', '4']);
   assert.equal(seen.length, 5);
   for (const x of seen) {
