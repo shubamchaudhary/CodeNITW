@@ -296,6 +296,11 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
                 className="w-full flex items-center gap-2 px-2 py-2 rounded-lg text-left hover:bg-surface-hover"
               >
                 <span className="flex-1 text-[14.5px] font-semibold text-fg">{g.tech.label}</span>
+                {!search && (
+                  <span className="text-[11.5px] text-fg-subtle" title="Estimated reading time across all chapters">
+                    ~{g.modules.reduce((minutes, chapter) => minutes + chapter.readMinutes, 0)} min
+                  </span>
+                )}
                 <span className="text-[11.5px] tabular-nums text-fg-subtle">
                   {gDone}/{qs.length}
                 </span>
@@ -469,7 +474,7 @@ function ModuleReader({ module, done, highlights, notes, onSaveNote, code, onSav
             {module.title}
           </h1>
           <p className="mt-2.5 text-[14px] text-fg-subtle">
-            About {module.readMinutes} min to read{nExercises > 0 && ` · ${nExercises} optional exercises`}
+            About {module.readMinutes} min to read{nExercises > 0 && ` · ${nExercises} optional exercise${nExercises === 1 ? "" : "s"}`}
           </p>
         </header>
 
