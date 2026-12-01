@@ -23,8 +23,7 @@ export const WEB_BASICS = [
   { key: "fastapi", group: "python", path: "/fastapi", label: "FastAPI", load: () => import("./fastapi.md?raw") },
 ];
 
-export const WEB_BASICS_PATHS = WEB_BASICS.filter((t) => t.group === "web").map((t) => t.path);
-export const PYTHON_BASICS_PATHS = WEB_BASICS.filter((t) => t.group === "python").map((t) => t.path);
+export const BANK_GROUP_LABELS = { web: "JS · React · Node", python: "Python · FastAPI" };
 
 // The reader and Library share both the module URLs and the parsed bank.
 const banks = new Map();

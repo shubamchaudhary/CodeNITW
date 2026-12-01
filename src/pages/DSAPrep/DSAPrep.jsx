@@ -412,7 +412,7 @@ function TopicCard({ instant, topic, accent, isOpen, onToggle, solved, starred, 
       <div id={`dsa-topic-${topic.topic}`} data-reader-heading={topic.topic} data-tour-dsa-topic={topic.topic}
         role="button" tabIndex={0} aria-expanded={isOpen} onKeyDown={e => {
           if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); }
-        }} className="flex items-center gap-3 px-4 sm:px-5 py-3.5 cursor-pointer select-none scroll-mt-16" onClick={onToggle}>
+        }} className="flex items-center gap-3 px-4 sm:px-5 py-3.5 cursor-pointer select-none scroll-mt-16 lg:scroll-mt-4" onClick={onToggle}>
         <div className="flex-1 min-w-0">
           <h2 className="text-[13.5px] font-semibold text-fg-muted truncate">{topic.topic}</h2>
         </div>

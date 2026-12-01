@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { FiChevronDown, FiFileText, FiLogOut, FiSearch, FiX } from "react-icons/fi";
+import { FiChevronDown, FiFileText, FiSearch, FiX } from "react-icons/fi";
+import PanelAccount from "./PanelAccount";
 
-function LibraryEntry({ page, query, expanded, onExpand, active, onNavigate }) {
+function LibraryEntry({ page, user, query, expanded, onExpand, active, onNavigate }) {
   const location = useLocation();
   const [topics, setTopics] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -12,10 +13,10 @@ function LibraryEntry({ page, query, expanded, onExpand, active, onNavigate }) {
     if (!browse || !page.topics || topics) return;
     let live = true;
     setFailed(false);
-    page.topics().then(rows => { if (live) setTopics(rows); })
+    page.topics(user).then(rows => { if (live) setTopics(rows); })
       .catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [page, browse, topics, attempt]);
+  }, [page, user, browse, topics, attempt]);
 
   const pageMatches = page.label.toLowerCase().includes(query);
   const shown = (topics || []).filter(t => pageMatches || [t.label, t.group, t.id].some(s => s?.toLowerCase().includes(query)));
@@ -46,7 +47,7 @@ function LibraryEntry({ page, query, expanded, onExpand, active, onNavigate }) {
   );
 }
 
-export default function LibraryMenu({ items, current, mobile, onClose, onNavigate, onLogout }) {
+export default function LibraryMenu({ items, current, user, onClose, onNavigate, onLogout }) {
   const dialog = useRef(null);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(null);
@@ -63,17 +64,17 @@ export default function LibraryMenu({ items, current, mobile, onClose, onNavigat
         const { top, bottom, left, right } = dialog.current.getBoundingClientRect();
         if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) onClose();
       }}>
-      <div className="library-dialog-head"><h2>Library</h2><button type="button" className="library-close" aria-label="Close Library" autoFocus={mobile} onClick={onClose}><FiX /></button></div>
+      <div className="library-dialog-head"><h2>Library</h2><button type="button" className="library-close" aria-label="Close Library" autoFocus onClick={onClose}><FiX /></button></div>
       <label className="library-search"><FiSearch aria-hidden="true" />
-        <input type="search" autoFocus={!mobile} placeholder="Find a page or topic" aria-label="Find a page or topic" value={query} onChange={e => setQuery(e.target.value)} />
+        <input type="search" placeholder="Find a page or topic" aria-label="Find a page or topic" value={query} onChange={e => setQuery(e.target.value)} />
       </label>
       <nav className="library-results" aria-label="Library pages and topics">
-        {items.map(page => <LibraryEntry key={page.path} page={page} query={query.trim().toLowerCase()}
+        {items.map(page => <LibraryEntry key={page.path} page={page} user={user} query={query.trim().toLowerCase()}
           active={page === current} expanded={expanded === page.path} onNavigate={onNavigate}
           onExpand={() => setExpanded(expanded === page.path ? null : page.path)} />)}
         <p className="library-no-matches" role="status">No matching pages or topics.</p>
       </nav>
-      {onLogout && <button className="library-logout" onClick={onLogout}><FiLogOut /> Log out</button>}
+      {user && <PanelAccount user={user} onLogout={onLogout} />}
     </dialog>
   );
 }

@@ -12,7 +12,7 @@ import { FiBookOpen } from "react-icons/fi";
 import ProgressStrip, { FullScreenButton } from "../../components/ProgressStrip";
 import useIsDark from "../../hooks/useIsDark";
 import { KEYS, loadJSON, saveJSON, setSourceComplete, subscribe } from "../../Data/planStore";
-import { WEB_BASICS, ASKED_SOURCE, loadBank } from "../../Data/WebBasics";
+import { WEB_BASICS, BANK_GROUP_LABELS, ASKED_SOURCE, loadBank } from "../../Data/WebBasics";
 import { buildTextIndex, anchorFromRange, locate, rangeFor, caretFromPoint, paintRanges, canPaintHighlights } from "../Notes/noteAnchors";
 
 // The Python exercises' editor and runner, fetched with the first exercise.
@@ -31,7 +31,6 @@ import { hasLecture, lectureMinutes, TECH_LECTURES } from "../Notes/lectures";
 // Between the Python questions sit small coding exercises, run in the browser
 // (./python): solving one ticks it like a question.
 
-const GROUP_LABEL = { web: "JS · React · Node", python: "Python · FastAPI" };
 
 const EXERCISE_KIND = {
   write: { label: "Write it", cls: "bg-brand-subtle text-brand-fg" },
@@ -240,7 +239,7 @@ export default function WebBasics({ techKey }) {
               <FiBookOpen aria-hidden="true" />Modules
             </button>}
           </MobileReadingBar>}
-          {mobile && modulesOpen && <MobileSheet title="Modules" context={GROUP_LABEL[tech.group]} onClose={() => setModulesOpen(false)}>
+          {mobile && modulesOpen && <MobileSheet title="Modules" context={BANK_GROUP_LABELS[tech.group]} onClose={() => setModulesOpen(false)}>
             <BankNav mobile group={group} groupKey={tech.group} current={current} done={done}
               onPick={(m) => { setModulesOpen(false); if (m !== current) go(m); }} />
           </MobileSheet>}
@@ -295,7 +294,7 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
       {mobile && <MobileSearch label="Find a module" value={query} onChange={setQuery} />}
       <div className="px-5 pt-6 pb-4 border-b border-line">
         <div className="flex items-baseline justify-between">
-          <p className="text-[17px] font-semibold tracking-tight text-fg">{GROUP_LABEL[groupKey]}</p>
+          <p className="text-[17px] font-semibold tracking-tight text-fg">{BANK_GROUP_LABELS[groupKey]}</p>
           <span className="text-[12.5px] font-semibold tabular-nums text-fg-subtle">
             {n}/{total} done
           </span>
@@ -813,7 +812,7 @@ function ReadingProgress({ articleRef, nDone, total, title, immersive, onToggleI
   // On small screens it stacks under the sticky module picker; in full screen
   // it's the only bar, so it carries the title.
   return (
-    <ProgressStrip pct={pct} label={immersive ? title : null} className={immersive ? "top-0" : "top-[57px]"}>
+    <ProgressStrip pct={pct} label={immersive ? title : null} className={immersive ? "top-0" : "top-[57px] lg:top-0"}>
       <span className="shrink-0 text-[12px] font-semibold tabular-nums text-fg-subtle">
         {nDone}/{total} done
       </span>
