@@ -12,31 +12,11 @@ import { FiBookOpen } from "react-icons/fi";
 import ProgressStrip, { FullScreenButton } from "../../components/ProgressStrip";
 import useIsDark from "../../hooks/useIsDark";
 import { KEYS, loadJSON, saveJSON, setSourceComplete, subscribe } from "../../Data/planStore";
-import { WEB_BASICS, BANK_GROUP_LABELS, ASKED_SOURCE, loadBank } from "../../Data/WebBasics";
+import { WEB_BASICS, BANK_GROUP_LABELS, loadBank } from "../../Data/WebBasics";
 import { buildTextIndex, anchorFromRange, locate, rangeFor, caretFromPoint, paintRanges, canPaintHighlights } from "../Notes/noteAnchors";
 
 // The Python exercises' editor and runner, fetched with the first exercise.
 const Exercise = lazy(() => import("./python/Exercise"));
-// The tech's narrated lecture, as the same closed card the notes pages use.
-import { LectureCard } from "../Notes/LectureCard";
-import { hasLecture, lectureMinutes, TECH_LECTURES } from "../Notes/lectures";
-
-// The question banks (JS · React · Node, Python · FastAPI), read like a Core
-// Stack topic: the left column lists every module of every bank in the group,
-// the rest is one module with every question and its answer open, under a
-// thin reading-progress strip. Each question has its own
-// tick, and any passage can be highlighted — highlights are stored as the
-// passage plus a little context (the same anchors personal notes use) and
-// painted over the rendered answer, so the read-only bank is never edited.
-// Between the Python questions sit small coding exercises, run in the browser
-// (./python): solving one ticks it like a question.
-
-
-const EXERCISE_KIND = {
-  write: { label: "Write it", cls: "bg-brand-subtle text-brand-fg" },
-  fix: { label: "Fix the bug", cls: "bg-danger-subtle text-danger-fg" },
-  predict: { label: "Predict the output", cls: "bg-warning-subtle text-warning-fg" },
-};
 
 const COLORS = [
   { key: "yellow", swatch: "#facc15", label: "Yellow" },
@@ -190,7 +170,7 @@ export default function WebBasics({ techKey }) {
       last = localStorage.getItem(LAST(tech.key));
     } catch (_) {}
     const target =
-      modules.find((m) => m.slug === last) || modules.find((m) => m.questions.some((q) => !done[q.id])) || modules[0];
+      modules.find((m) => m.slug === last) || modules.find((m) => m.sections.some((q) => !done[q.id])) || modules[0];
     return <Navigate to={`${tech.path}/${target.slug}`} replace />;
   }
 
@@ -218,7 +198,6 @@ export default function WebBasics({ techKey }) {
           <ModuleReader
             key={`${current.tech.key}/${current.slug}`}
             module={current}
-            askedSource={ASKED_SOURCE[tech.group]}
             done={done}
             highlights={highlights}
             notes={notes}
@@ -236,10 +215,10 @@ export default function WebBasics({ techKey }) {
           />
           {mobile && <MobileReadingBar key={current.slug} scope={mainRef} title={current.title}>
             {!immersive && <button type="button" aria-haspopup="dialog" aria-expanded={modulesOpen} onClick={() => setModulesOpen(true)}>
-              <FiBookOpen aria-hidden="true" />Modules
+              <FiBookOpen aria-hidden="true" />Chapters
             </button>}
           </MobileReadingBar>}
-          {mobile && modulesOpen && <MobileSheet title="Modules" context={BANK_GROUP_LABELS[tech.group]} onClose={() => setModulesOpen(false)}>
+          {mobile && modulesOpen && <MobileSheet title="Chapters" context={BANK_GROUP_LABELS[tech.group]} onClose={() => setModulesOpen(false)}>
             <BankNav mobile group={group} groupKey={tech.group} current={current} done={done}
               onPick={(m) => { setModulesOpen(false); if (m !== current) go(m); }} />
           </MobileSheet>}
@@ -274,7 +253,7 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
   };
   const listRef = useRef(null);
 
-  const all = group.flatMap((g) => g.modules.flatMap((m) => m.questions));
+  const all = group.flatMap((g) => g.modules.flatMap((m) => m.sections));
   const total = all.length;
   const n = all.filter((q) => done[q.id]).length;
 
@@ -291,12 +270,12 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
 
   return (
     <div className={`h-full flex flex-col ${mobile ? "mobile-topic-picker" : ""}`}>
-      {mobile && <MobileSearch label="Find a module" value={query} onChange={setQuery} />}
+      {mobile && <MobileSearch label="Find a chapter" value={query} onChange={setQuery} />}
       <div className="px-5 pt-6 pb-4 border-b border-line">
         <div className="flex items-baseline justify-between">
           <p className="text-[17px] font-semibold tracking-tight text-fg">{BANK_GROUP_LABELS[groupKey]}</p>
           <span className="text-[12.5px] font-semibold tabular-nums text-fg-subtle">
-            {n}/{total} done
+            {n}/{total} read
           </span>
         </div>
         <div className="mt-2.5 h-1.5 rounded-full bg-surface-hover overflow-hidden">
@@ -308,7 +287,7 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
         {groups.map((g) => {
           const isCurrent = g.tech.key === current.tech.key;
           const open = !!search || isCurrent || !collapsed[g.tech.key];
-          const qs = g.modules.flatMap((m) => m.questions);
+          const qs = g.modules.flatMap((m) => m.sections);
           const gDone = qs.filter((q) => done[q.id]).length;
           return (
             <div key={g.tech.key} className="mb-1.5">
@@ -328,8 +307,8 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
                 <ul className="mt-0.5 space-y-px">
                   {g.modules.map((m) => {
                     const active = isCurrent && m.slug === current.slug;
-                    const mDone = m.questions.filter((q) => done[q.id]).length;
-                    const complete = mDone === m.questions.length;
+                    const mDone = m.sections.filter((q) => done[q.id]).length;
+                    const complete = mDone === m.sections.length;
                     return (
                       <li key={m.slug}>
                         <button
@@ -351,7 +330,7 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
                             {m.title}
                           </span>
                           <span className="mt-[2px] text-[10.5px] font-semibold tabular-nums shrink-0 text-fg-subtle">
-                            {mDone}/{m.questions.length}
+                            {mDone}/{m.sections.length}
                           </span>
                         </button>
                       </li>
@@ -362,26 +341,25 @@ function BankNav({ group, groupKey, current, done, onPick, mobile = false }) {
             </div>
           );
         })}
-        {!groups.length && <p className="mobile-empty">No matching modules.</p>}
+        {!groups.length && <p className="mobile-empty">No matching chapters.</p>}
       </nav>
     </div>
   );
 }
 
-// ── Middle: one module, every answer open ─────────────────────────────────────
-
-function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote, code, onSaveCode, colorMode, onToggleDone, onSaveHighlights, prev, next, onGo, immersive, onToggleImmersive }) {
+function ModuleReader({ module, done, highlights, notes, onSaveNote, code, onSaveCode, colorMode, onToggleDone, onSaveHighlights, prev, next, onGo, immersive, onToggleImmersive }) {
   const articleRef = useRef(null);
   const rangesRef = useRef(new Map()); // highlight id -> { range, qid }
   const [toolbar, setToolbar] = useState(null); // a fresh selection
   const [markMenu, setMarkMenu] = useState(null); // a clicked highlight
 
-  const qs = module.questions;
-  const nDone = qs.filter((q) => done[q.id]).length;
-  const nExercises = qs.filter((q) => q.kind).length;
+  const sections = module.sections;
+  const nDone = sections.filter((q) => done[q.id]).length;
+  const nExercises = module.exercises.length;
+  const introId = `intro-${module.tech.key}-${module.slug}`;
 
-  // Paint every highlight of this module over the rendered answers.
-  const moduleHighlights = useMemo(() => qs.flatMap((q) => (highlights[q.id] || []).map((h) => ({ ...h, qid: q.id }))), [qs, highlights]);
+  const moduleHighlights = useMemo(() => [introId, ...sections.map(section => section.id)]
+    .flatMap(qid => (highlights[qid] || []).map(h => ({ ...h, qid }))), [introId, sections, highlights]);
   useEffect(() => {
     const byColor = Object.fromEntries(COLORS.map((c) => [c.key, []]));
     const map = new Map();
@@ -473,7 +451,7 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
       <ReadingProgress
         articleRef={articleRef}
         nDone={nDone}
-        total={qs.length}
+        total={sections.length}
         title={`${module.tech.label} · ${module.title}`}
         immersive={immersive}
         onToggleImmersive={onToggleImmersive}
@@ -483,7 +461,7 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
         onMouseUp={onMouseUp}
         onMouseDown={() => setToolbar(null)}
         onClick={onClick}
-        className="relative min-w-0 px-5 sm:px-10 lg:px-16 py-8 lg:py-12"
+        className="relative mx-auto min-w-0 max-w-4xl px-5 sm:px-10 lg:px-16 py-8 lg:py-12"
       >
         <header className="mb-8">
           <p className="text-[13px] font-semibold text-accent-fg">{module.tech.label}</p>
@@ -491,54 +469,45 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
             {module.title}
           </h1>
           <p className="mt-2.5 text-[14px] text-fg-subtle">
-            {qs.length - nExercises} questions{nExercises ? ` · ${nExercises} coding exercise${nExercises === 1 ? "" : "s"}` : ""} · {nDone}/{qs.length} done
+            About {module.readMinutes} min to read{nExercises > 0 && ` · ${nExercises} optional exercises`}
           </p>
-          {askedSource && <p className="mt-1 text-[12.5px] text-fg-subtle">{askedSource}</p>}
-          {hasLecture("webbasics", TECH_LECTURES[module.tech.key], true) && (
-            <LectureCard
-              id={TECH_LECTURES[module.tech.key]}
-              minutes={lectureMinutes("webbasics", TECH_LECTURES[module.tech.key])}
-              section={String(module.index)}
-              sectionLabel={`Module ${module.index}`}
-            />
-          )}
         </header>
 
-        {/* The idea the module hangs on, before its questions: the same
-            pictures and words as the lecture's part for this module. */}
-        {module.theory && (
-          <section data-reader-heading="The idea" className="wb-theory mb-12 pb-10 border-b border-line" id="theory" style={{ scrollMarginTop: 24 }}>
-            <p className="mb-3 text-[12.5px] font-semibold uppercase tracking-wide text-accent-fg">The idea</p>
-            <Answer qid={`theory-${module.slug}`} source={module.theory} colorMode={colorMode} />
-          </section>
+        {module.intro && (
+          <div className="mb-8">
+            <Answer qid={introId} source={module.intro} colorMode={colorMode} />
+          </div>
         )}
 
-        {qs.map((q, i) =>
-          q.kind ? (
-            <ExerciseBlock
-              key={q.id}
-              q={q}
-              last={i === qs.length - 1}
-              isDone={!!done[q.id]}
-              colorMode={colorMode}
-              onToggleDone={onToggleDone}
-              savedCode={code[q.id]?.code}
-              onSaveCode={onSaveCode}
-              note={notes[q.id]?.text || ""}
-              onSaveNote={onSaveNote}
-            />
-          ) : (
-          <QuestionBlock
-            key={q.id}
-            q={q}
-            last={i === qs.length - 1}
-            isDone={!!done[q.id]}
+        {sections.map((section) => (
+          <ReadingSection
+            key={section.id}
+            section={section}
+            isDone={!!done[section.id]}
             colorMode={colorMode}
             onToggleDone={onToggleDone}
-            note={notes[q.id]?.text || ""}
+            note={notes[section.id]?.text || ""}
             onSaveNote={onSaveNote}
           />
-          )
+        ))}
+
+        {nExercises > 0 && (
+          <section className="mt-10" data-reader-heading="Optional practice">
+            <h2 className="mb-3 text-xl font-semibold text-fg">Optional practice</h2>
+            {module.exercises.map((exercise) => (
+              <ExerciseBlock
+                key={exercise.id}
+                exercise={exercise}
+                isDone={!!done[exercise.id]}
+                colorMode={colorMode}
+                onToggleDone={onToggleDone}
+                savedCode={code[exercise.id]?.code}
+                onSaveCode={onSaveCode}
+                note={notes[exercise.id]?.text || ""}
+                onSaveNote={onSaveNote}
+              />
+            ))}
+          </section>
         )}
 
         {/* The end of the module: a big card onto the next one (across techs
@@ -554,7 +523,6 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
                   Up next{next.tech.key !== module.tech.key ? ` · ${next.tech.label}` : ""}
                 </p>
                 <p className="mt-1 text-[20px] font-semibold tracking-tight text-fg truncate">{next.title}</p>
-                <p className="mt-0.5 text-[13px] text-fg-subtle">{next.questions.length} questions</p>
               </div>
               <span className="shrink-0 w-11 h-11 rounded-full flex items-center justify-center bg-accent text-white group-hover:translate-x-0.5 transition-transform">
                 <svg className="w-5 h-5" viewBox="0 0 20 20" fill="none">
@@ -562,9 +530,7 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
                 </svg>
               </span>
             </button>
-          ) : (
-            <p className="text-center text-[15px] font-semibold text-accent-fg">That's the last module of this bank.</p>
-          )}
+          ) : null}
           {prev && (
             <button
               onClick={() => onGo(prev)}
@@ -602,97 +568,54 @@ function ModuleReader({ module, askedSource, done, highlights, notes, onSaveNote
   );
 }
 
-// One question: the question as a heading with its tick, then the answer.
-// Memoised on what it shows, so ticking a question never re-renders the other
-// answers (which would move the text the highlights are painted on).
-const QuestionBlock = memo(function QuestionBlock({ q, last, isDone, colorMode, onToggleDone, note, onSaveNote }) {
+const ReadingSection = memo(function ReadingSection({ section, isDone, colorMode, onToggleDone, note, onSaveNote }) {
   return (
-    <section data-reader-heading={`Q${q.number} · ${q.question}`} className={`${last ? "" : "wb-line mb-10 pb-10 border-b border-line "}`} id={`q-${q.id}`} style={{ scrollMarginTop: 24 }}>
-      <div className="flex items-start gap-3.5 mb-4">
-        <span className="shrink-0 min-w-[2.5rem] h-10 px-2 rounded-lg bg-accent-subtle text-accent-fg text-[16px] font-semibold flex items-center justify-center tabular-nums">
-          Q{q.number}
-        </span>
-        <h2 className="flex-1 min-w-0 pt-1 text-[21px] sm:text-[22px] leading-snug font-semibold tracking-tight text-fg">
-          <InlineCode text={q.question} />
-        </h2>
-        <div className="shrink-0 flex items-center gap-2 mt-1">
-          {q.asked > 0 && (
-            <span
-              title={`Asked in ${q.asked} interview write-up${q.asked === 1 ? "" : "s"}`}
-              className="hidden sm:inline text-[11px] px-2 py-0.5 rounded-full bg-warning-subtle text-warning-fg font-semibold border border-line whitespace-nowrap"
-            >
-              asked {q.asked}×
-            </span>
-          )}
-          <button
-            onClick={() => onToggleDone(q.id, !isDone)}
-            title={isDone ? "Done — click to mark not done" : "Mark this question done"}
-            className={`h-8 pl-2 pr-3 rounded-full flex items-center gap-1.5 text-[12.5px] font-semibold border transition-colors ${
-              isDone
-                ? "bg-accent border-accent text-white"
-                : "border-line-strong text-fg-muted hover:border-accent hover:text-accent-fg "
-            }`}
-          >
-            <DoneCircle done={isDone} className="w-4 h-4" onColor="text-white" />
-            {isDone ? "Done" : "Mark done"}
-          </button>
-        </div>
+    <section data-reader-heading={section.title} id={`q-${section.id}`} className="mb-9 scroll-mt-6">
+      <h2 className="mb-3 text-[22px] leading-snug font-semibold tracking-tight text-fg">{section.title}</h2>
+      <Answer qid={section.id} source={section.body} colorMode={colorMode} />
+      <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
+        <button type="button" aria-pressed={isDone} onClick={() => onToggleDone(section.id, !isDone)}
+          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-muted hover:text-accent-fg">
+          <DoneCircle done={isDone} />{isDone ? "Read" : "Mark as read"}
+        </button>
+        <PersonalNote qid={section.id} note={note} colorMode={colorMode} onSave={onSaveNote} />
       </div>
-      <Answer qid={q.id} source={q.answer} colorMode={colorMode} />
-      <QuestionNote qid={q.id} note={note} colorMode={colorMode} onSave={onSaveNote} />
     </section>
   );
 });
 
-// A coding exercise: a tinted card between the questions, E1, E2… Running
-// your code to all-green ticks it; the tick can still be undone by hand.
-const ExerciseBlock = memo(function ExerciseBlock({ q, last, isDone, colorMode, onToggleDone, savedCode, onSaveCode, note, onSaveNote }) {
-  const kind = EXERCISE_KIND[q.kind];
+function ExerciseBlock({ exercise, isDone, colorMode, onToggleDone, savedCode, onSaveCode, note, onSaveNote }) {
+  // Mount the editor on first open and keep the draft and run results on collapse.
+  const [visited, setVisited] = useState(false);
   const onSolved = useCallback((id) => {
     onToggleDone(id, true);
-    toast.success("Solved — nice.");
+    toast.success("Exercise solved.");
   }, [onToggleDone]);
   return (
-    <section data-reader-heading={`E${q.number} · ${q.question}`} className={`${last ? "" : "wb-line mb-10 pb-10 border-b border-line "}`} id={`q-${q.id}`} style={{ scrollMarginTop: 24 }}>
-      <div className="rounded-xl border border-line bg-surface-subtle px-4 sm:px-6 py-5">
-        <div className="flex items-start gap-3.5 mb-4">
-          <span className="shrink-0 min-w-[2.5rem] h-10 px-2 rounded-lg bg-brand-subtle text-brand-fg text-[16px] font-semibold flex items-center justify-center tabular-nums">
-            E{q.number}
-          </span>
-          <div className="flex-1 min-w-0 pt-1">
-            <p className={`inline-block mb-1 text-[11px] px-2 py-0.5 rounded-full font-semibold ${kind.cls}`}>
-              Code · {kind.label}
-            </p>
-            <h2 className="text-[21px] sm:text-[22px] leading-snug font-semibold tracking-tight text-fg">
-              <InlineCode text={q.question} />
-            </h2>
+    <details id={`q-${exercise.id}`} className="mb-3 rounded-lg border border-line px-4"
+      onToggle={(event) => { if (event.currentTarget.open) setVisited(true); }}>
+      <summary className="cursor-pointer py-3 text-[15px] font-semibold text-fg">
+        {exercise.title}{isDone && <span className="ml-2 text-sm text-success-fg">Solved</span>}
+      </summary>
+      {visited && (
+        <div className="pb-4">
+          <Suspense fallback={<p className="text-sm text-fg-subtle">Loading the editor…</p>}>
+            <Exercise q={exercise} isDone={isDone} onSolved={onSolved} savedCode={savedCode} onSaveCode={onSaveCode} colorMode={colorMode} />
+          </Suspense>
+          <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
+            <button type="button" aria-pressed={isDone} onClick={() => onToggleDone(exercise.id, !isDone)}
+              className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-muted hover:text-accent-fg">
+              <DoneCircle done={isDone} />{isDone ? "Solved" : "Mark as solved"}
+            </button>
+            <PersonalNote qid={exercise.id} note={note} colorMode={colorMode} onSave={onSaveNote} />
           </div>
-          <button
-            onClick={() => onToggleDone(q.id, !isDone)}
-            title={isDone ? "Solved — click to mark not done" : "Mark this exercise done"}
-            className={`shrink-0 mt-1 h-8 pl-2 pr-3 rounded-full flex items-center gap-1.5 text-[12.5px] font-semibold border transition-colors ${
-              isDone
-                ? "bg-accent border-accent text-white"
-                : "border-line-strong text-fg-muted hover:border-accent hover:text-accent-fg "
-            }`}
-          >
-            <DoneCircle done={isDone} className="w-4 h-4" onColor="text-white" />
-            {isDone ? "Solved" : "Mark done"}
-          </button>
         </div>
-        <Suspense fallback={<p className="text-[14px] text-fg-subtle">Loading the editor…</p>}>
-          <Exercise q={q} isDone={isDone} onSolved={onSolved} savedCode={savedCode} onSaveCode={onSaveCode} colorMode={colorMode} />
-        </Suspense>
-      </div>
-      <QuestionNote qid={q.id} note={note} colorMode={colorMode} onSave={onSaveNote} />
-    </section>
+      )}
+    </details>
   );
-});
+}
 
-// Your own note under an answer: your wording of the answer, a follow-up you
-// were asked, a mistake you made. Markdown, saved to your account. Nothing
-// shows until you add one but a quiet "Add a note" link.
-function QuestionNote({ qid, note, colorMode, onSave }) {
+function PersonalNote({ qid, note, colorMode, onSave }) {
   const [draft, setDraft] = useState(null); // null: not editing
   const areaRef = useRef(null);
 
@@ -710,7 +633,7 @@ function QuestionNote({ qid, note, colorMode, onSave }) {
 
   if (draft != null) {
     return (
-      <div className="mt-5 rounded-lg border border-line bg-warning-subtle p-3">
+      <div className="w-full rounded-lg border border-line bg-warning-subtle p-3">
         <p className="mb-2 text-[12px] font-semibold text-warning-fg">Your note</p>
         <textarea
           ref={areaRef}
@@ -741,7 +664,7 @@ function QuestionNote({ qid, note, colorMode, onSave }) {
     return (
       <button
         onClick={() => setDraft("")}
-        className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-subtle hover:text-fg"
+        className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-subtle hover:text-fg"
       >
         <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none">
           <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -752,7 +675,7 @@ function QuestionNote({ qid, note, colorMode, onSave }) {
   }
 
   return (
-    <div className="mt-5 rounded-lg border border-line bg-warning-subtle px-4 pt-3 pb-2">
+    <div className="w-full rounded-lg border border-line bg-warning-subtle px-4 pt-3 pb-2">
       <div className="flex items-center justify-between">
         <p className="text-[12px] font-semibold text-warning-fg">Your note</p>
         <div className="flex items-center gap-1">
@@ -800,9 +723,12 @@ function ReadingProgress({ articleRef, nDone, total, title, immersive, onToggleI
       if (!frame) frame = requestAnimationFrame(update);
     };
     update();
+    const observer = new ResizeObserver(onScroll);
+    if (articleRef.current) observer.observe(articleRef.current);
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
     return () => {
+      observer.disconnect();
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
       if (frame) cancelAnimationFrame(frame);
@@ -814,7 +740,7 @@ function ReadingProgress({ articleRef, nDone, total, title, immersive, onToggleI
   return (
     <ProgressStrip pct={pct} label={immersive ? title : null} className={immersive ? "top-0" : "top-[57px] lg:top-0"}>
       <span className="shrink-0 text-[12px] font-semibold tabular-nums text-fg-subtle">
-        {nDone}/{total} done
+        {nDone}/{total} read
       </span>
       <FullScreenButton immersive={immersive} onClick={onToggleImmersive} />
     </ProgressStrip>
@@ -822,22 +748,6 @@ function ReadingProgress({ articleRef, nDone, total, title, immersive, onToggleI
 }
 
 // ── Small pieces ──────────────────────────────────────────────────────────────
-
-// A question title with its `code` spans shown as code.
-function InlineCode({ text }) {
-  return text.split(/(`[^`]+`)/g).map((part, i) =>
-    part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
-      <code
-        key={i}
-        className="px-1.5 py-0.5 rounded-md text-[0.85em] font-mono font-semibold bg-brand-subtle text-brand-fg"
-      >
-        {part.slice(1, -1)}
-      </code>
-    ) : (
-      part
-    )
-  );
-}
 
 function Floating({ x, y, children }) {
   return (

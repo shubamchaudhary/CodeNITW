@@ -9,10 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPyodide } from "pyodide";
-import { parseQuestionBank } from "../src/Data/WebBasics/index.js";
+import { parseStudyGuide } from "../src/Data/WebBasics/index.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const bank = parseQuestionBank(readFileSync(resolve(ROOT, "src/Data/WebBasics/python.md"), "utf8"));
+const bank = parseStudyGuide(readFileSync(resolve(ROOT, "src/Data/WebBasics/python.md"), "utf8"));
 const harness = readFileSync(resolve(ROOT, "src/pages/WebBasics/python/harness.py"), "utf8");
 
 const py = await loadPyodide();
@@ -32,7 +32,7 @@ const describe = (r) =>
 let failures = 0;
 const ids = new Set();
 for (const mod of bank) {
-  for (const q of mod.questions.filter((x) => x.kind)) {
+  for (const q of mod.exercises) {
     const ex = q.exercise;
     const problems = [];
     if (ids.has(q.id)) problems.push("duplicate id");
@@ -55,7 +55,7 @@ for (const mod of bank) {
       if (sol.checks.length < 2) problems.push(`only ${sol.checks.length} check(s)`);
     }
 
-    const tag = `E${q.number} ${q.id} [${q.kind}] ${q.question}`;
+    const tag = `${q.id} [${q.kind}] ${q.title}`;
     if (problems.length) {
       failures++;
       console.log(`✗ ${tag}\n${problems.map((p) => "  " + p.replace(/\n/g, "\n  ")).join("\n")}`);

@@ -1,19 +1,7 @@
-// The owner-only question banks: JS · React · Node, and Python · FastAPI.
-// One markdown file per tech, so answers can carry tables and code. Each file
-// is a list of modules ("## Title") in learning order, each with an optional
-// theory section (whatever sits between the heading and its first question:
-// the idea the module hangs on, shown above the questions) and a list of
-// questions ("### id | Question", optionally "| asked=N" for how many real
-// interview write-ups asked it) whose body is the answer. The ids are what
-// the ticks are stored under, so never renumber them — add new ones at the end.
-//
-// A coding exercise sits between the questions it practises:
-// "### pe01 | Title | write" (or "| fix", "| predict"). Its body is the task in
-// markdown, then fenced blocks tagged after the language — ```python starter
-// (what the editor opens with), ```python tests (the checks, see
-// pages/WebBasics/python/harness.py), ```python solution, or ```python predict
-// (code whose output you guess) — and optional "#### Hint" and "#### Why"
-// sections (shown on request, and with the solution).
+// Each guide has chapters (## title), reading sections (### id | title) and
+// optional Python exercises (### id | title | fix/write/predict). IDs also
+// identify saved notes, highlights, completion and code. Keep an ID when
+// revising the same topic or exercise.
 
 export const WEB_BASICS = [
   { key: "javascript", group: "web", path: "/javascript", label: "JavaScript", load: () => import("./javascript.md?raw") },
@@ -29,89 +17,64 @@ export const BANK_GROUP_LABELS = { web: "JS · React · Node", python: "Python �
 const banks = new Map();
 export function loadBank(tech) {
   if (!banks.has(tech.key)) {
-    const bank = tech.load().then(({ default: text }) => parseQuestionBank(text).map((mod, i) => ({
-      ...mod, index: i + 1, slug: mod.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), tech,
-    }))).catch(error => { banks.delete(tech.key); throw error; });
+    const bank = tech.load().then(({ default: text }) => parseStudyGuide(text).map((mod) => {
+      const reading = [mod.intro, ...mod.sections.map(section => section.body)].join(" ");
+      return {
+        ...mod, tech,
+        slug: mod.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        readMinutes: Math.max(1, Math.ceil(reading.split(/\s+/).length / 150)),
+      };
+    })).catch(error => { banks.delete(tech.key); throw error; });
     banks.set(tech.key, bank);
   }
   return banks.get(tech.key);
 }
 
-// What the evidence behind the "asked" counts is, per group (null: none).
-// (scripts/data/pythonInterviewEvidence.md says how the Python counts were made.)
-export const ASKED_SOURCE = {
-  web: null,
-  python:
-    "“asked N×”: how many of 456 LeetCode Discuss interview write-ups (Oct 2024 – Oct 2026) that mention Python asked it. Question banks excluded; read it as an ordering, not a percentage.",
-};
+// Only headings outside code fences belong to the guide's structure.
+export function parseStudyGuide(text) {
+  const chapters = [];
+  let chapter;
+  let item;
+  let lines = [];
+  let fence = "";
 
-// First read plus trying the answer out loud: 2.5 minutes a question, and
-// another minute for every hundred words of answer and code.
-function minutesFor(answer) {
-  const words = answer.split(/\s+/).filter(Boolean).length;
-  return Math.max(2, Math.round(2.5 + words / 100));
-}
-
-// Headings inside fenced code are code (a "## " line in a bash snippet), so
-// only lines outside a fence can open a module or a question.
-export function parseQuestionBank(text) {
-  const modules = [];
-  let mod = null;
-  let q = null;
-  let fence = null;
-  const theoryOf = (m) => {
-    m.theory = m.theoryLines.join("\n").trim();
-    delete m.theoryLines;
-  };
-  const flush = () => {
-    if (q) {
-      q.answer = q.lines.join("\n").trim();
-      q.minutes = minutesFor(q.answer);
-      if (q.kind) q.exercise = parseExercise(q.answer);
-      delete q.lines;
-      q = null;
-    }
-  };
+  function finishBlock() {
+    const body = lines.join("\n").trim();
+    if (item?.kind) item.exercise = parseExercise(body);
+    else if (item) item.body = body;
+    else if (chapter) chapter.intro = body;
+    lines = [];
+  }
 
   for (const line of text.replace(/\r/g, "").split("\n")) {
-    const f = line.match(/^\s*(`{3,}|~{3,})/);
-    const into = q ? q.lines : mod?.theoryLines;
-    if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && line.trim() === f[1]) fence = null;
-      into?.push(line);
+    const marker = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence || marker) {
+      if (!fence) fence = marker[1];
+      else if (marker && marker[1].startsWith(fence) && line.trim() === marker[1]) fence = "";
+      lines.push(line);
       continue;
     }
-    if (f) {
-      fence = f[1];
-      into?.push(line);
-      continue;
-    }
-    const m = line.match(/^## (.+)$/);
-    if (m) {
-      flush();
-      if (mod?.theoryLines) theoryOf(mod);
-      mod = { title: m[1].trim(), theoryLines: [], questions: [] };
-      modules.push(mod);
-      continue;
-    }
-    const h = line.match(/^### ([\w-]+) \| (.+?)(?: \| asked=(\d+))?(?: \| (write|fix|predict))?$/);
-    if (h && mod) {
-      flush();
-      if (mod.theoryLines) theoryOf(mod);
-      q = { id: h[1], question: h[2].trim(), asked: h[3] ? Number(h[3]) : null, kind: h[4] || null, lines: [] };
-      mod.questions.push(q);
-      continue;
-    }
-    into?.push(line);
-  }
-  flush();
-  if (mod?.theoryLines) theoryOf(mod);
 
-  // Questions and exercises are counted apart: Q1, Q2… and E1, E2…
-  let n = 0;
-  let e = 0;
-  modules.forEach((md) => md.questions.forEach((x) => (x.number = x.kind ? ++e : ++n)));
-  return modules;
+    const heading = line.match(/^## (.+)$/);
+    if (heading) {
+      finishBlock();
+      chapter = { title: heading[1].trim(), sections: [], exercises: [] };
+      chapters.push(chapter);
+      item = null;
+      continue;
+    }
+
+    const section = line.match(/^### ([\w-]+) \| (.+?)(?: \| (write|fix|predict))?$/);
+    if (section && chapter) {
+      finishBlock();
+      item = { id: section[1], title: section[2].trim(), kind: section[3] };
+      (item.kind ? chapter.exercises : chapter.sections).push(item);
+      continue;
+    }
+    lines.push(line);
+  }
+  finishBlock();
+  return chapters;
 }
 
 const PART = /^(`{3,})(\w+) (starter|tests|solution|predict)\s*$/;
