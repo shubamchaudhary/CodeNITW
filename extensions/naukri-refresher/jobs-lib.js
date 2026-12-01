@@ -4,6 +4,7 @@ import { findSkills, skillOf, withParents } from './skills-dict.js';
 import { JOB_PROFILE } from './job-profile.js';
 import { lowPayList, lowPayMatch } from './low-pay.js';
 import { NAUKRI_ORIGIN, MIN, HOUR, DAY } from './lib.js';
+import { FINDER_DAYS } from './finder-window.js';
 
 export const SITE_ORIGIN = 'https://interviewplanprep.vercel.app';
 export const RADAR_API_URL = `${SITE_ORIGIN}/api/radar`;
@@ -16,8 +17,8 @@ export const RULES_VERSION = 10;
 
 export const RULES = Object.freeze({
   maxAgeH: 48, // the last 48 hours (Just now, Few hours ago, 1 day ago); "2 days ago" is out
-  showHours: 48, // your site lists the top `showTop` per list posted in the last 48 hours, not yet taken,
-  showTop: 100, // "Apply" on Naukri: the top 100 per list (Naukri takes 50 applies a day per account); company-site jobs all show
+  showHours: FINDER_DAYS * 24,
+  showTop: 100, // initial page size for jobs you apply to on Naukri
   minPayL: 18, // LPA the top of a salary the job shows must reach
   maxMinYears: 2.5, // the years it asks for must start below this ("less than 2.5 years")
   minMaxYears: 2, // ...and reach this, so "0–1 yrs" fresher roles are out

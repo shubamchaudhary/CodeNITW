@@ -2,7 +2,9 @@
 // Each new listing that passes the date and experience checks waits for a Groq decision.
 // Search discovery, description retries, model scoring and tracker uploads have separate queues.
 
-import { NAUKRI_ORIGIN, NAUKRI_MATCH, MIN, HOUR, DAY } from './lib.js';
+import { NAUKRI_ORIGIN, NAUKRI_MATCH, MIN, DAY } from './lib.js';
+import { FINDER_DAYS, withinFinderWeek } from './finder-window.js';
+import { recoveredFinderTrace } from './finder-rating.js';
 import {
   RADAR_API_URL, RADAR_API_MATCH, SEARCHES, FINDER_LIMITS, RULES, RULES_VERSION, PROFILES, SCOPES, LOW_PAY_COMPANIES, searchUrl, searchesFor,
   trackerDay, nextFinderRun, finderEligibility, finderOpening, mySkills, normalizeJob, htmlToText, finderSalary,
@@ -71,7 +73,7 @@ async function loadState() {
   st.memo = st.memo && typeof st.memo === 'object' ? st.memo : {};
   // Each job's AI rating, kept 3 days. A re-scan or new rules keep them: a rating costs money.
   st.rated = st.rated && typeof st.rated === 'object' ? st.rated : {};
-  // What this browser has on your site (kept 3 days, like the site keeps it), and what to take off
+  // What this browser has sent to your site, and what to take off
   // it: a job read again that the rules now turn down.
   st.onSite = st.onSite && typeof st.onSite === 'object' ? st.onSite : {};
   st.unsend = Array.isArray(st.unsend) ? st.unsend : [];
@@ -116,14 +118,15 @@ function rollDay(st, now) {
   if (st.day === day) return st;
   const cut = now - MEMO_DAYS * DAY;
   const fresh = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, m]) => m && m.t > cut));
-  const since = now - RULES.maxAgeH * HOUR;
   return {
     // What it judged stays judged for 3 days (a job seen again is skipped, whatever day it is), and
     // job pages a run didn't get to wait while they're within the 48 hours.
     ...st, day, seen: fresh(st.seen), queue: (st.queue || []).filter((c) => c && c.job), unknown: {}, reasons: {},
-    memo: fresh(st.memo), rated: fresh(st.rated), onSite: fresh(st.onSite),
-    // What didn't reach your site yet still goes, while it's within the 48 hours.
-    pending: (st.pending || []).filter((o) => o && (o.postedTime || 0) >= since),
+    memo: Object.fromEntries(Object.entries(st.memo).filter(([, m]) =>
+      m?.keep && m.o ? withinFinderWeek(m.o, now) : m?.t > cut)),
+    rated: fresh(st.rated),
+    onSite: Object.fromEntries(Object.entries(st.onSite).filter(([, m]) => m?.t >= now - FINDER_DAYS * DAY)),
+    pending: st.pending.filter(o => withinFinderWeek(o, now)),
     daily: { runs: 0, pages: 0, jds: 0, read: 0, kept: { backend: 0, ai: 0 }, uploaded: 0 },
   };
 }
@@ -169,6 +172,7 @@ function auditOf(v, jd, why) {
   const job = (v && v.job) || {};
   return {
     title: job.title, company: job.company, loc: job.location, exp: job.expText, sal: job.salaryText, posted: job.footer, url: job.url,
+    ...(v?.post && { postedTime: v.post }),
     stage: jd ? 'jd' : 'card', k: 0, w: why,
     have: null, total: null, supporting: null, match: null, score: null, rank: null,
     ...(jd && jd.apply ? { apply: jd.apply } : {}),
@@ -181,6 +185,7 @@ const onRatedFor = (st, rating, run) => (item, ai, dbg, localTrace) => {
   const profile = ai.profile;
   const keep = profile !== 'neither' && !ai.rej;
   auditNote(id, { title: item.job.title, company: item.job.company, url: item.o.url, stage: 'jd',
+    ...(item.o.postedTime && { postedTime: item.o.postedTime }),
     pending: false, k: Number(keep), list: keep ? profile : null, ai: ai.s, rel: ai.rel, aiWhy: ai.why,
     match: ai.match, have: ai.m?.[0] ?? null, total: ai.m?.[1] ?? null, supporting: ai.supporting ?? null, score: ai.fit ?? null,
     w: keep ? '' : ai.why, rank: ai.s, pay: ai.pay.from ? ai.pay : null });
@@ -192,7 +197,7 @@ const onRatedFor = (st, rating, run) => (item, ai, dbg, localTrace) => {
   if (!keep) {
     st.memo[id] = { t, keep: false, why: ai.why };
     st.reasons[ai.why] = (st.reasons[ai.why] || 0) + 1;
-    unlist(st, id, ai.why);
+    unlist(st, id);
     return;
   }
   const o = { ...item.o, profile, ai, rank: ai.s, matchScore: ai.s };
@@ -511,9 +516,24 @@ async function sitePost(token, body) {
 }
 
 /** When you last started over (in any browser), as your site remembers it: 0 when it doesn't say. */
-async function siteResetAt(token) {
+async function finderSiteState(token) {
   const { status, j } = await sitePost(token, { state: true });
-  return status === 200 && j && j.finder === true ? Number(j.resetAt) || 0 : 0;
+  return status === 200 && j?.finder === true ? j : null;
+}
+
+// The previous server pruned jobs after three days. Replay surviving decisions once it supports a week.
+export async function recoverFinderWeek(st, site, now, readDoc = auditDocOf) {
+  if (site?.keepDays !== FINDER_DAYS || st.recoveredDays === FINDER_DAYS) return;
+  const queued = new Set([...st.pending, ...st.unsend].map(o => o.openingId));
+  for (const { keep, o } of Object.values(st.memo)) {
+    if (keep && o?.ai?.v >= 5 && !o.ai.rej && !queued.has(o.openingId) && withinFinderWeek(o, now)) {
+      const doc = await readDoc(o.openingId);
+      const dbg = recoveredFinderTrace(o, doc?.dbg);
+      st.pending.push(dbg ? { ...o, dbg } : o);
+      queued.add(o.openingId);
+    }
+  }
+  st.recoveredDays = FINDER_DAYS;
 }
 
 /** "Start over": your site deletes every job the finder put there, both lists. */
@@ -583,6 +603,7 @@ async function upload(token, openings, summary, remove = []) {
  * → { ok } or upload()'s failure.
  */
 async function sendPending(st, token, summary, onSent) {
+  st.pending = st.pending.filter(o => withinFinderWeek(o, Date.now()));
   while (st.pending.length || st.unsend.length) {
     const batch = st.pending.slice(0, FINDER_LIMITS.uploadMax);
     const gone = st.unsend.slice(0, FINDER_LIMITS.uploadMax);
@@ -596,7 +617,7 @@ async function sendPending(st, token, summary, onSent) {
       const m = st.memo[o.openingId];
       if (m && m.keep) m.sent = t;
       st.onSite[o.openingId] = { t, company: o.company };
-      auditNote(o.openingId, { sent: 1 });
+      auditNote(o.openingId, { sent: 1, sentAt: t, postedTime: o.postedTime });
     }
     onSent(batch.length);
   }
@@ -604,10 +625,10 @@ async function sendPending(st, token, summary, onSent) {
 }
 
 /** A job your site has that the rules now turn down: taken off it with the next upload. */
-function unlist(st, id, why) {
+function unlist(st, id) {
   st.pending = st.pending.filter((o) => o.openingId !== id);
   const on = st.onSite[id];
-  if (!on || why === 'posted over 48 hours ago') return; // that one leaves your site's 48 hours by itself
+  if (!on) return;
   delete st.onSite[id];
   if (!st.unsend.some((r) => r.openingId === id)) st.unsend.push({ company: on.company, openingId: id });
 }
@@ -720,11 +741,13 @@ async function findJobs(trigger) {
 
   const awaitingRating = new Set(rq.map(item => item.id));
   const reject = (id, card, why, detail = null) => {
+    // Age is an admission rule. Rediscovering an older card must preserve its verdict or queued JD.
+    if (why === 'posted over 48 hours ago' && (st.memo[id]?.keep || st.onSite[id] || awaitingRating.has(id))) return;
     auditNote(id, { ...auditOf(card, detail, why), pending: false, ai: null, list: null, sent: 0 });
     st.seen[id] = { t: Date.now(), k: 0, w: why };
     st.memo[id] = { t: Date.now(), keep: false, why };
     st.reasons[why] = (st.reasons[why] || 0) + 1;
-    unlist(st, id, why);
+    unlist(st, id);
   };
 
   // Open one card's job page, read its JD, decide. False when the run has to stop.
@@ -829,7 +852,8 @@ async function findJobs(trigger) {
 
     // Started over since (in this browser or in your other one)? Your site no longer has what this
     // browser sent, so it forgets what it read too, and this sweep reads everything again.
-    const resetAt = await siteResetAt(settings.token);
+    const site = await finderSiteState(settings.token);
+    const resetAt = Number(site?.resetAt) || 0;
     if (resetAt > (st.resetSeen || 0)) {
       freshStart(st, resetAt, { ratings: true });
       awaitingRating.clear();
@@ -838,6 +862,7 @@ async function findJobs(trigger) {
       run.note = 'started over: reading every listing of the last 48 hours again';
       await persistQueue(st, rq, rating);
     }
+    await recoverFinderWeek(st, site, Date.now());
 
     // The rating runs alongside the sweep (it only talks to api.groq.com, never to Naukri).
     if (rating.on) {

@@ -4,6 +4,7 @@ import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { adminConfigured, db, verifiedUser } from "./_lib/admin.mjs";
 import { OWNER_EMAIL } from "./_lib/visits.mjs";
 import { payKey, confidentPay, payRecord, payFresh } from "../extensions/naukri-refresher/pay-lib.js";
+import { FINDER_DAYS, withinFinderWeek } from "../extensions/naukri-refresher/finder-window.js";
 
 // The job radar's openings — Firestore is their permanent record.
 // (The radar itself, scripts/radar/run.mjs, runs on the owner's PC — never in
@@ -22,7 +23,7 @@ import { payKey, confidentPay, payRecord, payFresh } from "../extensions/naukri-
 //         and an AI rating (`ai`); its `remove` takes off finder openings its rules
 //         now turn down (never the radar's); its run kept as latestFinderRun (and per list it
 //         searched for, finderRuns.backend|ai|both), its openings kept
-//         FINDER_KEEP_DAYS. { finder: "naukri", check: true } only answers
+//         for a week from posting. { finder: "naukri", check: true } only answers
 //         { ok, finder: true } (the finder asks before uploading; writes nothing).
 //         { finder: "naukri", reset: true } is "Start over": deletes every finder
 //         opening (both lists, never the radar's) and keeps the time; { finder:
@@ -81,10 +82,9 @@ const OPENINGS = "radarOpenings";
 const RUNS = "radarRuns";
 const KEEP_DAYS = 15;
 // The Naukri job finder (the browser extension) uploads with { finder: "naukri" }. Its openings
-// are "posted today" lists, so they're kept FINDER_KEEP_DAYS; the radar's own uploads never
+// are kept for a week from posting; the radar's own uploads never
 // delete or overwrite them (a radar run only refreshes their lastSeen and sources).
 const FINDER = "naukri";
-const FINDER_KEEP_DAYS = 3;
 const ACTIVE_DAYS = 7; // seen by a run in the last week → still open
 const MAX_OPENINGS = 2000;
 const DAY = 86400000;
@@ -296,6 +296,10 @@ function openedAtOf(o, now) {
   return now;
 }
 
+function expiredFinderUpload(o, data, old, now) {
+  return o.finder === FINDER && !withinFinderWeek({ openedAt: openedAtOf(o, now), ...old, ...data }, now);
+}
+
 // Delete what opened before the window (and old run logs), a batch at a time.
 async function prune(days, now) {
   const cut = now - days * DAY;
@@ -304,20 +308,25 @@ async function prune(days, now) {
     [OPENINGS, "openedAt"],
     [RUNS, "receivedAt"],
   ]) {
+    const query = db().collection(name).where(field, "<", cut).orderBy(field).limit(400);
+    let cursor;
     for (let round = 0; round < 20; round++) {
-      const snap = await db().collection(name).where(field, "<", cut).limit(400).get();
+      const snap = await (cursor ? query.startAfter(cursor) : query).get();
       if (snap.empty) break;
-      const batch = db().batch();
-      snap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-      if (name === OPENINGS) deleted += snap.size;
+      cursor = snap.docs[snap.size - 1];
+      const docs = name === OPENINGS ? snap.docs.filter(d => d.get("finder") !== FINDER) : snap.docs;
+      if (docs.length) {
+        const batch = db().batch();
+        docs.forEach(d => batch.delete(d.ref));
+        await batch.commit();
+        if (name === OPENINGS) deleted += docs.length;
+      }
       if (snap.size < 400) break;
     }
   }
-  // The finder's "today" openings go sooner. One equality filter, so no composite index needed.
-  const finderCut = now - FINDER_KEEP_DAYS * DAY;
+  // Finder retention follows Naukri's posting time, including on an existing, reposted record.
   const finders = await db().collection(OPENINGS).where("finder", "==", FINDER).get();
-  const old = finders.docs.filter((d) => (d.get("openedAt") || 0) < finderCut);
+  const old = finders.docs.filter(d => !withinFinderWeek(d.data(), now));
   for (let i = 0; i < old.length; i += 400) {
     const batch = db().batch();
     old.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
@@ -331,7 +340,7 @@ async function prune(days, now) {
 /**
  * What one finder upload changes, worked out from the snapshot (no reads): each incoming opening
  * updates the stored one with its company:openingId, or is created; then what the DELETE would
- * remove goes (finder openings after FINDER_KEEP_DAYS, the rest after KEEP_DAYS), as far as the
+ * remove goes (finder openings after one week, the rest after KEEP_DAYS), as far as the
  * transaction's room allows. `found` are stored openings this upload names that the snapshot
  * doesn't have (a stale snapshot must never make duplicates). → { writes, openings, counts }
  */
@@ -341,7 +350,6 @@ export function planFinderUpload({ current, found = [], incoming, remove = [], n
   const idOfBase = new Map();
   for (const o of byId.values()) if (!idOfBase.has(o.base)) idOfBase.set(o.base, o.id);
   const keepCut = now - KEEP_DAYS * DAY;
-  const finderCut = now - FINDER_KEEP_DAYS * DAY;
   const writes = [];
   let created = 0;
   let updated = 0;
@@ -361,6 +369,10 @@ export function planFinderUpload({ current, found = [], incoming, remove = [], n
     const data = fields(o);
     const id = idOfBase.get(base);
     const old = id && byId.get(id);
+    if (expiredFinderUpload(o, data, old, now)) {
+      tooOld += 1;
+      continue;
+    }
     if (old) {
       const sources = [...new Set([...(old.sources || []), ...(Array.isArray(o.sources) ? o.sources : [o.source])].filter(Boolean))].slice(0, 6);
       writes.push({ op: "update", id, data: { ...data, sources, lastSeen: now } });
@@ -369,7 +381,7 @@ export function planFinderUpload({ current, found = [], incoming, remove = [], n
       continue;
     }
     const openedAt = openedAtOf(o, now);
-    if (openedAt < keepCut) {
+    if (o.finder !== FINDER && openedAt < keepCut) {
       tooOld += 1; // opened before the keep window: the DELETE would remove it anyway
       continue;
     }
@@ -392,7 +404,7 @@ export function planFinderUpload({ current, found = [], incoming, remove = [], n
     created += 1;
   }
   const old = [...byId.values()]
-    .filter((o) => (o.openedAt || 0) < keepCut || (o.finder === FINDER && (o.openedAt || 0) < finderCut))
+    .filter(o => o.finder === FINDER ? !withinFinderWeek(o, now) : (o.openedAt || 0) < keepCut)
     .sort((a, b) => (a.openedAt || 0) - (b.openedAt || 0))
     .slice(0, Math.max(0, room - writes.length));
   for (const o of old) {
@@ -530,7 +542,7 @@ export async function POST(request) {
   // When you last started over: every browser's finder asks at the start of a run, and starts over too.
   if (finder && body.state === true) {
     const doc = await db().collection("appCache").doc("radar").get();
-    return json({ ok: true, finder: true, resetAt: (doc.exists && doc.get("finderResetAt")) || 0 });
+    return json({ ok: true, finder: true, resetAt: (doc.exists && doc.get("finderResetAt")) || 0, keepDays: FINDER_DAYS });
   }
   // "Start over": every opening the finder put here goes (both lists; never the radar's), and the
   // time is kept for the other browser's finder. Then the snapshot is rebuilt.
@@ -598,7 +610,11 @@ export async function POST(request) {
   for (const [base, { company, o }] of incoming) {
     const old = existing.get(base);
     const data = fields(o);
-    if (!old && openedAtOf(o, now) < keepCut) {
+    if (expiredFinderUpload(o, data, old?.data(), now)) {
+      tooOld += 1;
+      continue;
+    }
+    if (!old && o.finder !== FINDER && openedAtOf(o, now) < keepCut) {
       tooOld += 1; // opened before the keep window: the DELETE would remove it anyway
       continue;
     }

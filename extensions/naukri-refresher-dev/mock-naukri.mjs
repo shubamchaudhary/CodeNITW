@@ -380,7 +380,7 @@ export async function startMock({ key, cert }) {
       return state.radarMode === 'old' ? reply(400, { error: 'no-openings' }) : reply(200, { ok: true, finder: true });
     }
     // Start over, and when it last happened (as api/radar.mjs).
-    if (j.state === true) return state.radarMode === 'old' ? reply(400, { error: 'no-openings' }) : reply(200, { ok: true, finder: true, resetAt: state.finderResetAt });
+    if (j.state === true) return state.radarMode === 'old' ? reply(400, { error: 'no-openings' }) : reply(200, { ok: true, finder: true, keepDays: 7, resetAt: state.finderResetAt });
     if (j.reset === true) {
       if (state.radarMode === 'old') return reply(400, { error: 'no-openings' });
       state.finderResetAt = Date.now();

@@ -40,6 +40,16 @@ export function finderRequest(model, summaries, item) {
   };
 }
 
+// Rebuild the tracker-safe trace for a restored decision from the exact local request.
+export function recoveredFinderTrace(opening, dbg) {
+  const jobHeader = '\nJOB:\nTitle: ' + opening.title + '\nCompany: ' + opening.company + '\nExperience: ';
+  const jobAt = dbg?.p?.indexOf(jobHeader) ?? -1;
+  if (jobAt < 0 || !dbg.p.startsWith(FINDER_PROMPT + '\nBACKEND SUMMARY\n') ||
+      !Number.isFinite(dbg.t) || !Number.isFinite(opening.ai?.t) || Math.abs(dbg.t - opening.ai.t) > 1000) return;
+  const p = FINDER_PROMPT + '\nBACKEND SUMMARY\n[Backend profile summary]\nAI SUMMARY\n[AI profile summary]' + dbg.p.slice(jobAt);
+  return { p, o: dbg.o, m: dbg.m, t: dbg.t };
+}
+
 const norm = s => s.normalize('NFKC').toLowerCase().replace(/[‐‑‒–—]/g, '-').replace(/\s+/g, ' ').trim();
 function sourceContains(line, term) {
   const escaped = norm(term).replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
