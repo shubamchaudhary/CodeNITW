@@ -29,3 +29,14 @@
   display: table;
   width: 100%;
 }
+
+@media (max-width: 767px) {
+  .wb-page .note-md .wmde-markdown table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .wb-page .note-md .wmde-markdown :not(pre) > code {
+    overflow-wrap: anywhere;
+  }
+}
