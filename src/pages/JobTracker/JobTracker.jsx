@@ -12,6 +12,7 @@ import { whenSynced } from "../../Data/cloudSync";
 import { isOwner } from "../../components/OwnerRoute";
 import { COMPANIES } from "../../Data/jobTrackerCompanies";
 import { roleKey } from "./jobKeys";
+import { jobTabsFor } from "./jobTabs";
 import { APPLIED_SET, ERASE_AFTER_DAYS, uid, linkStage, needsOutreach, customCompany, eraseCold, withLedger, withUniqueLinkIds, putBack, dayKey, todayKey, appliedTime } from "./shared";
 import PipelineTab from "./PipelineTab";
 import CompaniesTab from "./CompaniesTab";
@@ -23,7 +24,6 @@ const ContactsTab = lazy(() => import("./ContactsTab"));
 // Openings come from the owner's own job radar (scripts/radar), tuned to the
 // owner's profile, so they are the owner's alone too.
 const OpeningsTab = lazy(() => import("./OpeningsTab"));
-const OWNER_TABS = new Set(["contacts", "openings"]);
 
 // Bump this token to force a one-time clean slate for every user on next load.
 // Used when the company roster is regenerated (new IDs) so stale per-company
@@ -88,13 +88,6 @@ function withJob(prev, { companyName, url, role, stage, naukriAccount }, fresh, 
   } else if (status === "none") merged.status = "toApply";
   return { ...prev, custom, companies: { ...prev.companies, [company.id]: merged } };
 }
-
-const TABS = [
-  { id: "pipeline", label: "Pipeline", emoji: "📋" },
-  { id: "openings", label: "Openings", emoji: "📡" },
-  { id: "contacts", label: "Contacts", emoji: "📇" },
-  { id: "companies", label: "Companies", emoji: "🏢" },
-];
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function JobTracker() {
@@ -511,7 +504,7 @@ export default function JobTracker() {
 
   // Everyone gets Pipeline and Companies (their own tracking, the shared company
   // list). Contacts exist only for the owner.
-  const tabs = owner ? TABS : TABS.filter((t) => !OWNER_TABS.has(t.id));
+  const tabs = jobTabsFor(owner);
   const currentTab = tabs.some((t) => t.id === activeTab) ? activeTab : "pipeline";
 
   return (

@@ -157,25 +157,17 @@ const MarkdownBlock = memo(function MarkdownBlock({ source, components, colorMod
   );
 });
 
-// How much of the top of the viewport the site header covers once the page is
-// scrolled. Its bar is `sticky`, but it sits inside a <header> of exactly its
-// own height, so it has nowhere to stick and scrolls away — in that case this
-// is 0. It only reports the bar's height if the bar can really stay put.
+// The mobile toolbar occupies the top of the page. The desktop panel and
+// corner theme button leave the top edge free for the reading progress strip.
 export function useStickyHeaderOffset() {
   const [offset, setOffset] = useState(0);
   useEffect(() => {
-    const nav = document.querySelector("#root > header nav, #root > nav");
-    if (!nav) return undefined;
-    const update = () => {
-      const { position } = getComputedStyle(nav);
-      const own = nav.getBoundingClientRect().height;
-      const room = nav.parentElement ? nav.parentElement.getBoundingClientRect().height : 0;
-      const sticks = getComputedStyle(nav.parentElement).position === "sticky" || position === "fixed" || (position === "sticky" && room > own + 1);
-      setOffset(sticks ? Math.round(own) : 0);
-    };
+    const header = document.querySelector("#root > .site-header");
+    if (!header) return undefined;
+    const update = () => setOffset(Math.round(header.getBoundingClientRect().height));
     update();
     const observer = new ResizeObserver(update);
-    observer.observe(nav);
+    observer.observe(header);
     return () => observer.disconnect();
   }, []);
   return offset;
