@@ -1,6 +1,4 @@
-/* Highlights on the question banks, painted with the CSS Custom Highlight API
-   (no elements are added to the rendered answers, so code can be highlighted
-   too). One highlight name per colour. */
+/* Native text highlights also work inside the guide's code samples. */
 ::highlight(wb-hl-yellow) {
   background-color: rgba(250, 204, 21, 0.42);
 }
@@ -30,14 +28,4 @@
 .wb-page .note-md .wmde-markdown table {
   display: table;
   width: 100%;
-}
-
-/* The module's theory: its diagrams are lecture stills, framed like cards. */
-.wb-theory .wmde-markdown img {
-  display: block;
-  width: 100%;
-  margin: 18px 0 8px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: #0b0c0f;
 }
