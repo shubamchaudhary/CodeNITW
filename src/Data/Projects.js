@@ -3,7 +3,7 @@
 // topic per chapter. Only titles and one-line summaries live here — the
 // chapters themselves are written (pasted) into each topic's notes, which are
 // stored in the owner's own progress document and never ship with the site,
-// except where a built-in document replaces them (Data/projectsDocs: IPP-01/02, LL-01, IOA-01/02, BY-00..06, BRIK-01/02, TGX-01, KFK-ALL).
+// except where a built-in document replaces them (Data/projectsDocs: IPP-01/02, LL-01, IOA-01/02, BY-00..06, BRIK-01/02, TGX-01..06, KFK-ALL).
 // `parts` lists which "# Part N" chapters of the InterviewPlanPrep study guide
 // a topic holds, so the whole guide can be imported as one file and split.
 
@@ -156,14 +156,50 @@ export const PROJECT_TOPICS = [
     summary: "DeepLogLens and InterviewPlanPrep next to Brikby: the decisions made the same way, the different ones and how to defend them, where your version is stronger and where theirs is, and the pitch for why they need you.",
   },
   // The TheragenX take-home (repo TheragenX-Assisment): Folio, a case-intake
-  // pipeline and review desk, with a tour of every important code file, for the
-  // follow-up session (walk through the code, then a new report and a catalog change).
+  // pipeline and review desk. Six built-in pages read in order, one prep stage
+  // each, for the follow-up session (walk through the code, then a new report and
+  // a catalog change). No lecture: the narrated video was removed on 2026-12-03.
   {
     id: "TGX-01",
     section: "theragenx",
     sectionLabel: "TheragenX assignment",
-    title: "Folio (the TheragenX assignment), end to end",
-    summary: "The case-intake take-home with a code tour: the catalog as the contract, numbered passages and code-point offsets, recorded model exchanges and offline replay, validation, the confidence gate and the scoped repair, the Spring review API with optimistic concurrency, the React desk, the stretch items, the honest results, and the two live tasks.",
+    title: "Stage 1: the business problem",
+    summary: "Pharmacovigilance in plain words, what TheragenX builds (TheraSafe and the platform), every file in the take-home email, what you had to build, how it is scored, and the hidden requirements in the brief.",
+  },
+  {
+    id: "TGX-02",
+    section: "theragenx",
+    sectionLabel: "TheragenX assignment",
+    title: "Stage 2: the approach, piece by piece",
+    summary: "From the naive 'ask the model for JSON' to Folio: each failure, the options, the decision and the evidence: the catalog contract, numbered passages, per-field validation, the confidence gate, masking, record and replay, cases, the model choice, the desk, and the proof.",
+  },
+  {
+    id: "TGX-03",
+    section: "theragenx",
+    sectionLabel: "TheragenX assignment",
+    title: "Stage 3: the final design, end to end",
+    summary: "The system on one board, ways to run it, where data lives, D01's age traced from bytes to pixels, what happens on every action (with sequence diagrams), the life of a field, the decisions and why, and security, determinism and scale.",
+  },
+  {
+    id: "TGX-04",
+    section: "theragenx",
+    sectionLabel: "TheragenX assignment",
+    title: "Stage 4: how the code works",
+    summary: "The repository map, one run traced through the files, every Java class with its key code and reasons, all 63 Java tests, the React app's state and its three tricky parts, styling, the 29 UI tests, and the scripts and tools.",
+  },
+  {
+    id: "TGX-05",
+    section: "theragenx",
+    sectionLabel: "TheragenX assignment",
+    title: "Stage 5: everything else (screen and reference)",
+    summary: "Every control and message on the reviewer's screen, a complete D02 review to signature, file formats with real examples, the REST API, configuration, flags, notes and stopping messages, tools, results and a glossary.",
+  },
+  {
+    id: "TGX-06",
+    section: "theragenx",
+    sectionLabel: "TheragenX assignment",
+    title: "Stage 6: interview prep and mocks",
+    summary: "The 60-minute plan, the pitch and business framing, both live tasks step by step, a question bank with answers, five stories, five mock rounds with what good looks like, a mock exchange, a scorecard, and questions to ask TheragenX.",
   },
   // Checked against 232 real interview write-ups (scripts/data/kafkaInterviewEvidence.md):
   // event-driven basics were asked in 20, so the playlist's intro (#1) joins as
