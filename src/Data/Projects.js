@@ -171,7 +171,7 @@ export const PROJECT_TOPICS = [
     section: "theragenx",
     sectionLabel: "TheragenX assignment",
     title: "Stage 2: the approach, piece by piece",
-    summary: "From the naive 'ask the model for JSON' to Folio: each failure, the options, the decision and the evidence: the catalog contract, numbered passages, per-field validation, the confidence gate, masking, record and replay, cases, the model choice, the desk, and the proof.",
+    summary: "From the naive 'ask the model for JSON' to Folio: each failure, the options, the decision and the evidence: the catalog contract, numbered passages, per-field validation, the confidence gate, masking, record and replay, cases, the model choice, the desk, the proof, and the design patterns used in each part (for the LLD round).",
   },
   {
     id: "TGX-03",
