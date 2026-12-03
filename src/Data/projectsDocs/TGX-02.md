@@ -172,7 +172,111 @@ Then features beyond the brief, each closing a real gap:
 
 **A debugging story worth telling:** on Windows, a replay produced equal JSON, yet Git showed every file as changed. The JSON writer used Windows line endings. The fix: always write `\n`. Two valid success criteria (equal JSON vs identical bytes) disagreed, and the grader would see the second.
 
-## 14. The whole journey on one page
+## 14. Design patterns used, part by part
+
+A **design pattern** is a named, reusable solution to a common design problem (for example "swap one algorithm for another at run time" is the **Strategy** pattern). In a low-level design (LLD) round they will ask "which patterns did you use, where, and why?". This section answers that part by part, with the file to open and the reason. Nothing here was added to show off a pattern; each one is the plain solution to one piece above.
+
+### The map: which part uses which pattern
+
+| Part of the system | Pattern | Where | Why it fits |
+|---|---|---|---|
+| model boundary | **Adapter** (ports and adapters) | `LanguageModel` port; `HttpModel`, `Recording` adapters | the pipeline talks to one small interface; each adapter translates to a real provider or a file |
+| live vs replay | **Strategy** | `Pipeline.run(mode, LanguageModel provider, ...)` | the same pipeline runs with a different model strategy chosen at run time |
+| choosing the strategy | **Factory** (simple factory) and **composition root** | `Intake.main` switch on `--mode`; `Assistant.liveFromEnvironment()` | object creation in one place; the rest of the code never calls `new HttpModel` |
+| per-report flow | **Pipeline** (orchestrator) | `Pipeline` | fixed sequence of steps, each step a separate class |
+| model I/O for tests, review and audit | **Record and replay** | `HttpModel.exchange` writes, `Recording` reads | one recording serves tests, offline review and the audit trail |
+| the Check step | **Strategy list / plugin registry** | `Checks.ALL`, `Checks.Check` | add a check by adding one function to a list; nothing else changes |
+| provider reply format | **Anti-corruption layer** | `Recording.keyedFields`, `Canonicalization` | the provider's shape (fields array, "M.K.") is translated at the edge, so the domain never sees it |
+| small immutable values | **Value object** (Java records) | `Evidence.Span`, `Prediction`, `Selector`, `Checks.Result`, `SourceText` | immutable, equal by value, safe to share and de-duplicate |
+| desk's document request | **Facade** (one aggregated response) | `ReviewApi.detail` | one call returns text, extraction, revision, decisions, passages, checks and sign-offs |
+| saving decisions | **Optimistic offline lock** | `ReviewApi.review` with `revision` + `previous`; 409 on mismatch | no locks or sessions, yet no silent overwrite |
+| calling the provider | **Retry with backoff**, honoring `Retry-After` | `HttpModel.exchange`, `retryDelay` | free-tier 429s are normal; bounded, recorded retries |
+| re-running a batch | **Idempotent operation** (keyed by request + digest) | `HttpModel.exchange` skips a fixture whose last attempt is 200 | safe to repeat; a crashed run resumes |
+| assistant recordings | **Content-addressed cache** | key = first 24 hex of SHA-256 of the messages | the same question in the same context finds its answer; any change misses |
+| review state versioning | **Content hash as version** | revision = SHA-256 of text + extraction + catalog | decisions belong to exactly what was reviewed |
+| streaming answer | **Observer** (callback) and **producer-consumer** | `HttpModel.streamed(..., Consumer<String> onDelta)` -> `SseEmitter` | each token is pushed to the listener as it arrives |
+| hiding refusals and follow-ups | **State machine** | `Assistant.VisibleText` (`started`, `closed`, a held-back buffer) | decides per chunk what may be shown, with look-ahead |
+| writing files | **Atomic write** (write temp, then rename) | `Json.write` with `ATOMIC_MOVE` | a reader never sees half a file |
+| broken input | **Fail fast** | `CatalogCheck.verified`, `Recording` digest and passage checks | stop at the first read with the field or file named |
+| React screen | **Container / presentational components** | `App` holds state and calls the API; `Source`, `Fields`, `Connector`... render props | data down, events up; components testable alone |
+| arrows | **Observer** | `Connector`: scroll listeners, `ResizeObserver` | redraw when layout changes |
+| editor control | **Strategy by type** (a lookup on `spec.type`) | `FieldEditor` | the catalog type picks the control; no field ID |
+| fast navigation | **Cancellation token** | `AbortController` in `App`, `AskPanel`, `Comparison` | a slow, stale response can't overwrite a newer one |
+| chat text | **Tokenizer** (a tiny parser) instead of a Markdown library | `AskPanel` `INLINE` regex | only bold, highlight and citations are recognised, so model output can't inject HTML |
+
+### The five to explain in depth
+
+**1. Adapter + Strategy: the model boundary.** The pipeline needs "give me a proposal for this report"; it must not care whether that comes from Groq, a local server or a file.
+
+```java
+interface LanguageModel {                                   // the port
+  Prediction predict(Path fixture, String digest, JsonNode catalog, String text, Selector selector) throws Exception;
+  default String transcribe(Path fixture, String digest, List<byte[]> pages) throws Exception {
+    throw new IOException("This provider cannot read scanned pages.");
+  }
+}
+final class HttpModel implements LanguageModel { ... }       // adapter: OpenAI-compatible HTTP, records every attempt
+final class Recording implements LanguageModel { ... }       // adapter: reads a fixture file
+
+LanguageModel provider = switch (mode) {                     // Intake: the factory / composition root
+  case "replay" -> new Recording();
+  case "live" -> new HttpModel(endpoint, provider, model, key, interval, timeout, maxTokens);
+  default -> throw new IllegalArgumentException("Use --mode=live or --mode=replay.");
+};
+new Pipeline(...).run(mode, provider, only);                 // the strategy is injected
+```
+
+*Why:* switching provider is configuration (the brief's rule); a provider with another protocol is one new adapter class; tests run on `Recording` with no network. *Interview line:* "It's ports and adapters: `LanguageModel` is the port, live and replay are adapters, and `Intake` picks the strategy at the edge."
+
+**2. Record and replay.** `HttpModel` writes every attempt to `fixtures/<ID>.json`, then returns `new Recording().predict(...)` on that same file. *Why:* one parser for live and replay (they can't drift), reviewers need no key, and the file is the audit trail. It is the same idea as "VCR" testing libraries, used here in production, not only in tests.
+
+**3. Strategy list (plugin registry): the checks.**
+
+```java
+@FunctionalInterface interface Check { Optional<Result> run(Case c); }
+static final List<Check> ALL = List.of(Checks::caseElements, Checks::catalogRules, Checks::exactQuotes,
+                                       Checks::duplicateSearch, Checks::instructions, Checks::transcription);
+```
+
+*Why:* a new rule is one function and one list entry; the API, the strip and the sign-off summary pick it up. A check returns `Optional.empty()` when it doesn't apply. *Close relative:* it looks like Chain of Responsibility, but every check runs (no short-circuit), so "list of strategies" is the accurate name.
+
+**4. Optimistic offline lock: saving a decision.** The client sends the version it saw (`revision`) and the decision it last saw (`previous`); the server compares and answers 409 if either changed.
+
+```java
+if (!detail.get("revision").asText().equals(body.path("revision").asText()))
+  throw new ResponseStatusException(HttpStatus.CONFLICT, "Source or catalog changed; reload the document.");
+if (!Objects.equals(state.get(key), body.get("previous")) && !(state.get(key) == null && body.path("previous").isNull()))
+  throw new ResponseStatusException(HttpStatus.CONFLICT, "Another reviewer changed this field; reload.");
+```
+
+*Why:* no locks, no sessions, and two tabs can't silently overwrite each other. In a database it becomes `UPDATE ... WHERE version = ?`.
+
+**5. Observer + state machine: the streaming chat.** `HttpModel.streamed` reads the provider's event stream line by line and pushes each piece of text to a callback (`Consumer<String> onDelta`); `AssistantApi` turns each one into a server-sent event. In between, `VisibleText` is a small state machine (not started / started / closed, plus a held-back buffer) that never shows an `OUT_OF_SCOPE` refusal token or the follow-up block. *Why:* the reviewer sees text as it arrives, but only text that is allowed.
+
+### Patterns deliberately not used
+
+| Pattern | Why not |
+|---|---|
+| Repository / ORM | the brief said no database; files written atomically are enough for one process. With Postgres, a repository per aggregate would be the next step |
+| Builder classes of our own | requests are built with Jackson's fluent `ObjectNode` API and the JDK's `HttpRequest.newBuilder()`, which are builders already |
+| Singleton (hand-written) | Spring already makes `ReviewApi` and `AssistantApi` single beans; nothing else needs global state |
+| Visitor / typed domain classes per field | the catalog defines fields at run time, so code works on JSON trees and switches on `type` instead |
+
+**In the LLD round:** "The core is ports and adapters: `LanguageModel` is the port with live and replay adapters, picked by a factory in `Intake` and injected as a strategy into `Pipeline`. Recordings make replay a first-class mode. Checks are a plugin list. Saves use an optimistic lock. Streaming is an observer callback guarded by a small state machine. On the frontend it's container/presentational components, cancellation on navigation, and a type-driven editor."
+
+**Check.** They ask: "Add Gemini, which isn't OpenAI-compatible." Which pattern makes this easy, and what exactly do you write?
+<details><summary>Answer</summary>
+
+The Adapter (ports and adapters) plus the factory in `Intake`. Write one `GeminiModel implements LanguageModel` that builds Gemini's request, records every attempt in the same fixture format, and returns the reply through `Recording` (or an equivalent reader), then add a `case` in `Intake`'s switch (or a `MODEL_PROVIDER` value). `Pipeline`, validation and the UI don't change.
+</details>
+
+**Check.** Is the Check step a Chain of Responsibility?
+<details><summary>Answer</summary>
+
+No. In a chain, a handler can stop the request from reaching the next one. Here every check in `Checks.ALL` always runs and each adds its own result, so it is a list of strategies (a plugin registry).
+</details>
+
+## 15. The whole journey on one page
 
 | Problem | Decision | Where it lives | Evidence |
 |---|---|---|---|
