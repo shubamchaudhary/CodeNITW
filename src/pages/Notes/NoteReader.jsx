@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ClockSlot } from "../../components/clockSlot";
 import MarkdownPreview from "@uiw/react-markdown-preview";
 import ProgressStrip from "../../components/ProgressStrip";
 import { buttonClass } from "../../components/ui";
@@ -1418,8 +1419,12 @@ function ContentsPanel({ toc, activeId, activeIndex, onJump, accent, topicKeys, 
   useKeepInView(listRef, activeId && `[data-toc="${CSS.escape(activeId)}"]`, [activeId, entries.length]);
 
   return (
-    <div className="sticky px-5 pt-7 pb-6" style={{ top }}>
-      <div className="flex items-baseline justify-between gap-3">
+    // A column as tall as the screen below the strip: the focus clock docks at
+    // its top when this topic is being timed or is on today's plan, and the
+    // list takes whatever height is left under it.
+    <div className="sticky flex flex-col px-5 pt-7 pb-6" style={{ top, maxHeight: `calc(100vh - ${top}px)` }}>
+      <ClockSlot className="mb-5 shrink-0" />
+      <div className="flex shrink-0 items-baseline justify-between gap-3">
         <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-fg-subtle">On this page</p>
         {topicKeys.size > 0 && (
           <span className="font-mono text-[12px] tabular-nums text-fg-subtle" title="Topics learnt">
@@ -1427,7 +1432,7 @@ function ContentsPanel({ toc, activeId, activeIndex, onJump, accent, topicKeys, 
           </span>
         )}
       </div>
-      <nav ref={listRef} className="note-toc relative mt-3 -ml-2 overflow-y-auto" style={{ maxHeight: `calc(100vh - ${top + 120}px)` }}>
+      <nav ref={listRef} className="note-toc relative mt-3 -ml-2 min-h-0 flex-1 overflow-y-auto">
         {entries.map((t) => {
           const on = t.id === activeId;
           const depth = t.level - minLevel;
@@ -1464,7 +1469,7 @@ function ContentsPanel({ toc, activeId, activeIndex, onJump, accent, topicKeys, 
       </nav>
       <button
         onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-        className="mt-4 text-[12.5px] font-medium text-fg-subtle hover:text-fg"
+        className="mt-4 shrink-0 self-start text-[12.5px] font-medium text-fg-subtle hover:text-fg"
       >
         Back to top
       </button>

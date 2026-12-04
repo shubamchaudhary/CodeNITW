@@ -557,6 +557,13 @@ export function addToPlanDay(key, item) {
   return true;
 }
 
+// Change a planned card's time estimate (the focus clock's minutes editor).
+export function setPlanItemMinutes(key, uid, minutes) {
+  const items = getDay(key);
+  if (!items.some((i) => i.uid === uid)) return;
+  setDay(key, items.map((i) => (i.uid === uid ? { ...i, estimatedMinutes: minutes } : i)));
+}
+
 export function removeFromPlanDay(key, source, refId) {
   const items = getDay(key);
   const next = items.filter((i) => !(i.source === source && i.refId === refId));
