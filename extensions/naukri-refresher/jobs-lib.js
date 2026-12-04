@@ -13,10 +13,10 @@ export const RADAR_API_MATCH = `${SITE_ORIGIN}/*`;
 export const SITE_JOBS_URL = `${SITE_ORIGIN}/job-tracker?tab=openings`;
 
 // Bump when the rules change: the finder then forgets today's verdicts and reads everything again.
-export const RULES_VERSION = 10;
+export const RULES_VERSION = 11; // v11 (2026-12-03): last 1 day, parser = experience + posted pay + excluded companies only
 
 export const RULES = Object.freeze({
-  maxAgeH: 48, // the last 48 hours (Just now, Few hours ago, 1 day ago); "2 days ago" is out
+  maxAgeH: 36, // Naukri's own "last 1 day" filter decides; this only guards against a stale label
   showHours: FINDER_DAYS * 24,
   showTop: 100, // initial page size for jobs you apply to on Naukri
   minPayL: 18, // LPA the top of a salary the job shows must reach
@@ -43,7 +43,7 @@ export const FINDER_LIMITS = Object.freeze({
   pauseMin: 4_000, // ms between page loads, picked at random in [min, max]
   pauseMax: 9_000,
   pageWaitMs: 15_000, // how long a page may take to show its results
-  uploadMax: 150, // openings per upload
+  uploadMax: 60, // jobs per upload to the database (each carries its JD)
   lockTtlMin: 90,
 });
 
@@ -106,7 +106,7 @@ const RUN_JITTER = 7 * MIN;
 /** Naukri's own search page for a keyword, with its filters in the URL. */
 export function searchUrl(k, page = 1) {
   const slug = String(k).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return `${NAUKRI_ORIGIN}/${slug}-jobs${page > 1 ? `-${page}` : ''}?k=${encodeURIComponent(k)}&experience=2&jobAge=3`;
+  return `${NAUKRI_ORIGIN}/${slug}-jobs${page > 1 ? `-${page}` : ''}?k=${encodeURIComponent(k)}&experience=2&jobAge=1`;
 }
 
 // ---------------------------------------------------------------- days and run times
@@ -528,7 +528,7 @@ export function cardCheck(raw, { now, mine = MY_SKILLS, minScore = RULES.minScor
   if (job.applied) return { keep: false, why: 'you applied on Naukri', job };
   if (lowPayMatch(job.company, lowPay)) return { keep: false, why: 'low-pay company', job };
   const ageH = postedAgeH(job, now);
-  if (ageH != null && ageH >= RULES.maxAgeH) return { keep: false, why: 'posted over 48 hours ago', job };
+  if (ageH != null && ageH >= 48) return { keep: false, why: 'posted over 48 hours ago', job }; // the old (v1.x) card rules: offline checks only
   const day = trackerDay(now); // the day it's found on
   const t = titleCheck(job.title, mine);
   if (!t.ok) return { keep: false, why: t.why, job };
@@ -554,20 +554,31 @@ export function cardCheck(raw, { now, mine = MY_SKILLS, minScore = RULES.minScor
   return { keep: true, job, day, ageH, years, pay, fit: t.fit, titleAi: t.ai, chips, cardRank };
 }
 
-/** Admission to the Naukri LLM queue. Search keywords and job titles never decide the profile. */
-export function finderEligibility(raw, now) {
+/**
+ * Admission to the LLM queue: the only rules outside the model (v11, the user's choice: "the only
+ * parser filter will be the years of experience and the job pay if it is given, and excluding a
+ * few companies"). Everything else, title and stack included, is the model's call.
+ *   - years: the range must start under 2.5 and reach 2 (a listing that doesn't say goes through);
+ *   - pay: a posted range topping out under 18 LPA is out (hidden or open-ended pay goes through);
+ *   - company: the excluded list (low-pay.js, or your own in the settings).
+ * A missing posting time goes through: Naukri's "last 1 day" search filter already chose it.
+ */
+export function finderEligibility(raw, now, { lowPay = LOW_PAY } = {}) {
   const job = normalizeJob(raw);
   const fail = (why) => ({ keep: false, why, job });
   if (!job.id || !job.url) return fail('missing listing ID or URL');
   if (job.applied) return fail('you applied on Naukri');
   const age = postedAgeH(job, now);
-  if (age == null) return fail('posting date unavailable');
-  const post = postedTimeOf(job, age, now);
-  if (now - post >= RULES.maxAgeH * HOUR) return fail('posted over 48 hours ago');
+  const post = age == null ? now : postedTimeOf(job, age, now);
+  if (now - post >= RULES.maxAgeH * HOUR) return fail('posted over a day ago');
   const years = parseYears(job.expText);
   if (years && years.min >= RULES.maxMinYears) return fail(`asks ${years.min}+ years`);
   if (years?.max != null && years.max < RULES.minMaxYears) return fail('experience range ends below 2 years');
-  return { keep: true, job, post, years, day: trackerDay(now) };
+  const { pay } = finderSalary(job);
+  if (pay && pay.hi < RULES.minPayL) return fail(`posted pay tops out under ${RULES.minPayL} LPA`);
+  const excluded = lowPayMatch(job.company, lowPay);
+  if (excluded) return fail(`excluded company (${excluded.trim()})`);
+  return { keep: true, job, post, years, pay: pay || null, day: trackerDay(now) };
 }
 
 // A published salary floor alone cannot establish a ceiling. Keep the original wording for Groq.

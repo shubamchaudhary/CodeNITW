@@ -1,6 +1,6 @@
 import { fmtWhen, istHM } from './lib.js';
 import { SITE_JOBS_URL } from './jobs-lib.js';
-import { FINDER_PROMPT } from './finder-rating.js';
+import { SCORE_RULES } from './score-lib.js';
 
 const GROQ_MATCH = 'https://api.groq.com/*';
 
@@ -23,7 +23,7 @@ function renderRating(s, now) {
   const line = $('rateLine');
   line.className = R.on ? 'small ok' : 'small warn';
   line.textContent = R.on
-    ? `On: ${R.model}, ${R.keys.length} key${R.keys.length === 1 ? '' : 's'}, up to ${R.calls} Groq calls a day in this browser.`
+    ? `On: ${(R.models || [R.model]).join(' + ')}, ${R.keys.length} key${R.keys.length === 1 ? '' : 's'}, up to ${R.calls} Groq calls a day in this browser.`
     : `Off: ${R.why}.`;
   $('keysSaved').textContent = R.keys.length ? `Saved: ${R.keys.length} key${R.keys.length === 1 ? '' : 's'} (${R.keys.join(', ')}).` : 'No keys saved.';
   if (!rateLoaded) {
@@ -31,8 +31,8 @@ function renderRating(s, now) {
     rateLoaded = true;
   }
   if (document.activeElement !== $('rateCalls')) $('rateCalls').value = String(R.calls);
-  if (document.activeElement !== $('rateModel')) $('rateModel').value = R.model;
-  $('rateModel').placeholder = R.defaultModel;
+  if (document.activeElement !== $('rateModel')) $('rateModel').value = (R.models || [R.model]).join(', ');
+  $('rateModel').placeholder = 'openai/gpt-oss-20b, qwen/qwen3.8-27b';
   const t = R.today;
   $('rateToday').textContent = t && t.calls
     ? `Today: ${t.rated.backend || 0} Backend and ${t.rated.ai || 0} AI and ${t.rated.neither || 0} unrelated jobs rated in ${t.calls} calls, ${(t.tokens.input + t.tokens.output).toLocaleString()} tokens (${t.tokens.cached.toLocaleString()} of them cached).${t.fails ? ` ${t.fails} failed.` : ''}${t.last ? ` Last problem: ${t.last.msg}.` : ''}`
@@ -47,7 +47,7 @@ function renderRating(s, now) {
     ? 'The summaries below are included with each job description.'
     : 'Your resumes aren\'t in the extension yet. Run: node extensions/naukri-refresher-dev/make-job-profile.mjs (it writes resume.local.json next to the extension, which git ignores), then reload the extension.';
   $('rateNow').disabled = s.running || !R.on;
-  $('rubric').textContent = [FINDER_PROMPT, ...(R.resumes ? ['BACKEND SUMMARY', R.resumes.backend, 'AI SUMMARY', R.resumes.ai] : [])].join('\n\n');
+  $('rubric').textContent = [SCORE_RULES, ...(R.resumes ? ['BACKEND SUMMARY', R.resumes.backend, 'AI SUMMARY', R.resumes.ai] : [])].join('\n\n');
 }
 
 function renderLowPay(s) {
@@ -137,9 +137,9 @@ function render(s) {
   const of = (p) => s.allSearches.filter((x) => x.profile === p).map((x) => x.k).join(' · ');
   for (const t of [
     `Every listing, not a sample: once a day, around 17:00 IST, a run reads every page of every search (up to ${L.pagesPerSearch} pages each), one page of each search in turn. It works in stretches of up to ${L.runMinutes} minutes with ${L.restMin}-minute rests (up to ${L.stretches} stretches) until every search is read to the end; where it stops, the next run carries on. At most ${L.pagesPerDay} pages and ${L.jdPerDay} job pages a day.`,
-    'No job twice: a listing it judged in the last 3 days (kept or not) is skipped by its id, so no JD is opened twice and nothing is sent or rated twice. "Start fresh" deletes the finder\'s jobs from your site and forgets all of that, for a fresh run end to end.',
-    `Eligibility uses the last ${R.maxAgeH} hours and an experience range reaching 2 years with a minimum below ${R.maxMinYears}. Unknown experience goes to Groq. Applied and closed jobs are skipped.`,
-    `Your tracker keeps available openings for ${R.showHours / 24} days from posting. Matches need primary Java backend or GenAI application duties and at least 80% required stack coverage. Weaker candidates appear under Review other candidates. The report includes pending and rejected jobs.`,
+    'No job twice: a listing it judged in the last 3 days is skipped by its id, so no JD is opened twice and nothing is scored twice.',
+    `Searches Naukri's listings of the last 1 day. The only rules before the LLM: an experience range reaching 2 years with a minimum below ${R.maxMinYears} (unknown experience goes to Groq), a posted salary reaching ${R.minPayL} LPA (hidden pay goes to Groq), and your excluded companies. Applied and closed jobs are skipped.`,
+    'Groq scores every other job 1–100 for Backend and for AI; the job goes to the list it scores higher on. Every job is saved to your site\'s database when its JD is read, and again with its scores. Your site shows the top 200 of each day per list.',
     `Backend searches: ${of('backend')}.`,
     `AI searches: ${of('ai')}.`,
   ]) rules.append(el('li', t));
@@ -211,7 +211,7 @@ $('rateNow').addEventListener('click', async () => {
   refresh();
 });
 $('saveModel').addEventListener('click', async () => {
-  await send('jobsSave', { patch: { rateModel: $('rateModel').value.trim() } });
+  await send('jobsSave', { patch: { rateModels: $('rateModel').value.split(/[\s,]+/).map((m) => m.trim()).filter(Boolean) } });
   showKeys('muted', `Model saved ${istHM(Date.now())}.`);
   refresh();
 });
@@ -235,7 +235,7 @@ $('unlock').addEventListener('click', async () => {
 $('rescan').addEventListener('click', async () => { await send('jobsRescan'); refresh(); });
 $('startOver').addEventListener('click', async () => {
   const ok = window.confirm('Start fresh?\n\nYour site deletes every job the finder put there, on both lists (the radar\'s own openings stay).'
-    + ' This browser forgets everything it read, and every rating, and reads and rates every listing of the last 48 hours again, now, until it is done.'
+    + ' This browser forgets everything it read, and every rating, and reads and rates every listing of the last day again, now, until it is done.'
     + ' Your other browser starts fresh at its next run. (The Groq calls this takes count toward the day\'s cap.)');
   if (!ok) return;
   const o = $('startOut');
@@ -246,7 +246,7 @@ $('startOver').addEventListener('click', async () => {
   const res = r.result || {};
   o.className = `out ${res.kind === 'started' ? 'ok' : 'err'}`;
   o.textContent = res.kind === 'started'
-    ? `Started fresh: your site deleted ${res.deleted} jobs. Reading every listing of the last 48 hours again; this page follows it. On your site, press Refresh in Openings.`
+    ? `Started fresh: your site deleted ${res.deleted} jobs. Reading every listing of the last day again; this page follows it. On your site, press Refresh in Openings.`
     : res.kind === 'busy' ? 'A run is on: try again when it ends.' : `Not started fresh: ${res.short}.`;
   refresh();
 });

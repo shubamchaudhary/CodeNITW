@@ -6,12 +6,7 @@ import { isOwner } from "../../components/OwnerRoute";
 import { DSA_DIFFICULTY_CONFIG } from "../../Data/DSAPrep";
 import { CORE_STACK_PRIORITY_CONFIG } from "../../Data/CoreStack";
 import { AI_STACK_TOPICS } from "../../Data/AIStack";
-import {
-  DsaProblemDetail,
-  CoreStackTopicDetail,
-  AIStackTopicDetail,
-  ProjectTopicDetail,
-} from "../../components/cardDetails";
+import { useNavigate } from "react-router-dom";
 import { GLASS, GLASS_ROW, LIGHT_BUTTON } from "../../components/glass";
 import PageShell from "../../components/PageShell";
 import {
@@ -20,12 +15,7 @@ import {
   saveJSON,
   setSourceComplete,
   setSourceNote,
-  projectDaysSinceChecked,
-  setDsaStarred,
-  dsaDaysSinceSolved,
-  coreStackDaysSinceChecked,
   coreStackPlanItem,
-  aiStackDaysSinceChecked,
   aiStackPlanItem,
   getDay,
   setDay,
@@ -42,11 +32,11 @@ import {
   setDayTime,
   migrateCardTime,
 } from "../../Data/planStore";
-import { CORE_STACK_TOPICS, DSA_PROBLEMS, getCoreStackTopic, getAIStackTopic, getDsaProblem } from "../../Data/catalog";
+import { fmtClock, playSound, unloggedSec, pomoCard, usePomo, planItemPath } from "../../Data/pomo";
+import { CORE_STACK_TOPICS, DSA_PROBLEMS, getDsaProblem } from "../../Data/catalog";
 const LegacyInterviewDetail = lazy(() => import("./LegacyInterviewDetail"));
-import { getProjectTopic } from "../../Data/Projects";
 import { demoPlan } from "../../Data/planDemo";
-import { requireAuth, requestSignIn } from "../../Data/authGate";
+import { requestSignIn } from "../../Data/authGate";
 import { startTour } from "../../components/tourControl";
 import OfferHero from "./OfferHero";
 import useTourSandbox from "../../hooks/useTourSandbox";
@@ -64,112 +54,10 @@ function fmt(min) {
   return `${h}h ${m}m`;
 }
 
-function fmtClock(sec) {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function buildSessions(totalMin) {
-  if (!totalMin || totalMin <= 0) return [];
-  const n = Math.max(1, Math.round(totalMin / 30));
-  if (n === 1) return [{ type: "work", duration: totalMin * 60 }];
-  const breakTime = (n - 1) * 5;
-  const workPerSession = (totalMin - breakTime) / n;
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    out.push({ type: "work", duration: Math.round(workPerSession * 60) });
-    if (i < n - 1) out.push({ type: "break", duration: 300 });
-  }
-  return out;
-}
-
 function itemTotalMinutes(item) {
   const subs = item.subItems || [];
   if (subs.length > 0) return subs.reduce((s, sub) => s + (sub.estimatedMinutes || 0), 0);
   return item.estimatedMinutes || 0;
-}
-
-// Total work seconds elapsed so far in a running/paused/complete pomo session.
-function pomoElapsedWorkSeconds(p) {
-  if (!p) return 0;
-  let sec = 0;
-  for (let i = 0; i < p.currentIdx; i++) {
-    if (p.sessions[i].type === "work") sec += p.sessions[i].duration;
-  }
-  const cur = p.sessions[p.currentIdx];
-  if (cur?.type === "work") sec += cur.duration - p.remaining;
-  return sec;
-}
-
-// Work seconds of a pomo not yet written to the time log.
-function unloggedSec(p) {
-  if (!p) return 0;
-  return Math.max(0, pomoElapsedWorkSeconds(p) - (p.flushedSec || 0));
-}
-
-// What the time log needs to know about a card.
-function cardRef(item) {
-  return { source: item.source, refId: item.refId, uid: item.uid, title: item.title };
-}
-
-// The card a pomo is timing. A session started before the time log only
-// names the card's uid, so look for it on its day.
-function pomoCard(p) {
-  if (!p) return null;
-  if (p.card) return p.card;
-  const item = getDay(p.day || dateKey()).find((i) => i.uid === p.itemUid);
-  return item ? cardRef(item) : null;
-}
-
-// Log a pomo's unlogged work time on the day it ran. Returns the pomo, marked
-// as logged up to now.
-function logPomoTime(p) {
-  const sec = unloggedSec(p);
-  if (!sec) return p;
-  const card = pomoCard(p);
-  if (card) addTime(p.day || dateKey(), card, sec, p.subItemUid || null);
-  return { ...p, flushedSec: pomoElapsedWorkSeconds(p) };
-}
-
-// Same timer? Each start gets its own id (one saved before ids existed is
-// told apart by its card and day).
-function sameTimer(a, b) {
-  return !!a && !!b && a.id === b.id && a.itemUid === b.itemUid
-    && (a.subItemUid || null) === (b.subItemUid || null) && a.day === b.day;
-}
-
-// Log a timer's unlogged seconds, brought up to this moment first so a pause
-// or stop logs every second. Another tab or device may have logged some of
-// them already, and its save says how many, so none is logged twice; if
-// what's saved is another timer or none, this one was stopped elsewhere,
-// which logged it. Returns the timer, marked as logged up to now.
-function flushPomo(p) {
-  if (!p) return null;
-  const now = advancePomo(p).pomo;
-  const saved = loadJSON(KEYS.POMO_STATE, null);
-  if (!sameTimer(saved, now)) return { ...now, flushedSec: pomoElapsedWorkSeconds(now) };
-  return logPomoTime({ ...now, flushedSec: Math.max(now.flushedSec || 0, saved.flushedSec || 0) });
-}
-
-// The timer as saved (and synced to the account): while it runs, rewound to
-// its first session, with `anchor` moved back by the time it has run. It
-// counts down just the same, but holds still while it runs, so it's written
-// only when something happens (start, pause, resume, extend, finish, stop),
-// not every second.
-function storedPomo(p) {
-  if (!p) return null;
-  const { updatedAt, ...rest } = p; // saves used to be stamped every second
-  if (p.status !== "running") return rest;
-  let ran = p.sessions[p.currentIdx].duration - p.remaining;
-  for (let i = 0; i < p.currentIdx; i++) ran += p.sessions[i].duration;
-  const anchor = p.anchor ?? updatedAt ?? Date.now();
-  return { ...rest, currentIdx: 0, remaining: p.sessions[0].duration, anchor: anchor - ran * 1000 };
-}
-
-// The saved timer, brought up to now.
-function loadPomo() {
-  return advancePomo(loadJSON(KEYS.POMO_STATE, null)).pomo;
 }
 
 // "tomorrow", "yesterday", "Oct 2"…
@@ -185,71 +73,6 @@ function fmtSpent(sec) {
   if (!sec || sec < 1) return "";
   if (sec < 60) return "<1m";
   return fmt(Math.round(sec / 60));
-}
-
-// Bring a running timer up to `now` by the time that has really passed — the
-// clock, not a count of ticks. Browsers slow timers down in background tabs
-// (to about once a minute after a few minutes hidden), so counting ticks lost
-// all that time; this works out how far the timer really got, walking through
-// any focus/break sessions that finished meanwhile. The same catch-up runs
-// when the page is reopened.
-//   `anchor` is when `remaining` was last exact (a timer saved before anchors
-//   existed falls back to its last save). The leftover fraction of a second
-//   stays in the new anchor, so the count never drifts.
-// → { pomo, entered }: the sessions started along the way, ending with
-//   "complete" if the whole timer finished.
-function advancePomo(p, now = Date.now()) {
-  if (!p || p.status !== "running") return { pomo: p, entered: [] };
-  const anchor = p.anchor ?? p.updatedAt ?? now;
-  let whole = Math.floor((now - anchor) / 1000);
-  if (whole < 1) return { pomo: p, entered: [] };
-  const nextAnchor = anchor + whole * 1000;
-  let idx = p.currentIdx;
-  let remaining = p.remaining;
-  const entered = [];
-  while (whole > 0) {
-    if (whole < remaining) {
-      remaining -= whole;
-      whole = 0;
-    } else {
-      whole -= remaining;
-      if (idx + 1 >= p.sessions.length) {
-        return { pomo: { ...p, currentIdx: idx, remaining: 0, status: "complete", anchor: undefined }, entered: [...entered, "complete"] };
-      }
-      idx += 1;
-      remaining = p.sessions[idx].duration;
-      entered.push(idx);
-    }
-  }
-  return { pomo: { ...p, currentIdx: idx, remaining, anchor: nextAnchor }, entered };
-}
-
-function playSound(type) {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const now = ctx.currentTime;
-    const configs = {
-      focusStart: { tones: [440, 660], gap: 0.12, gain: 0.18, decay: 0.35, wave: "triangle" },
-      breakStart: { tones: [660, 440], gap: 0.15, gain: 0.15, decay: 0.4, wave: "sine" },
-      transition: { tones: [680, 880], gap: 0.15, gain: 0.2, decay: 0.4, wave: "triangle" },
-      timerDone: { tones: [523, 659, 784], gap: 0.2, gain: 0.22, decay: 0.5, wave: "triangle" },
-      taskDone: { tones: [800, 1200], gap: 0.08, gain: 0.12, decay: 0.2, wave: "sine" },
-    };
-    const c = configs[type] || configs.transition;
-    c.tones.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.connect(g);
-      g.connect(ctx.destination);
-      osc.frequency.value = freq;
-      osc.type = c.wave;
-      g.gain.value = 0;
-      g.gain.linearRampToValueAtTime(c.gain, now + i * c.gap + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, now + i * c.gap + c.decay);
-      osc.start(now + i * c.gap);
-      osc.stop(now + i * c.gap + c.decay);
-    });
-  } catch (_) {}
 }
 
 // Where a card came from. The chip is neutral: colour on this page means
@@ -538,8 +361,7 @@ function PomodoroTimer({ pomo, onPause, onResume, onStop, onDismiss, onExtend })
 // ─── Day Card ────────────────────────────────────────────────────────────────
 function DayCard({
   item, index, complete, note, isOpen, canComplete, isToday: dayIsToday,
-  onToggleOpen, onToggleComplete, onNoteChange, onRemove, onMove, moveLabel,
-  isStarred, onToggleStar, solvedDays,
+  onToggleOpen, onToggleComplete, onNoteChange, onRemove, onMove, moveLabel, onOpenPage,
   onTimeChange, onToggleSubItem, onAddSubItem, onRemoveSubItem, onSubItemTimeChange,
   pomoActive, pomoItemUid, onStartPomo,
   daySec, totalSec, subSec, dayLabel, canLog, onLogTime,
@@ -588,10 +410,10 @@ function DayCard({
     setEditingSubTime(null);
   };
 
-  const coreStackTopic = item.source === "corestack" ? getCoreStackTopic(item.refId) : null;
-  const aiStackTopic = item.source === "aistack" ? getAIStackTopic(item.refId) : null;
-  const projectTopic = item.source === "projects" ? getProjectTopic(item.refId) : null;
-  const dsaProblem = item.source === "dsa" ? getDsaProblem(item.refId) : null;
+  // A card from a page (a topic's notes, a DSA problem) opens that page on
+  // click; its timer is on there too, in the floating clock. The chevron
+  // still opens the card's time.
+  const pagePath = planItemPath(item, item.source === "dsa" ? getDsaProblem(item.refId)?.topic : undefined);
   const subs = item.subItems || [];
   const subDone = subs.filter((s) => s.completed).length;
   const hasSubs = subs.length > 0;
@@ -613,7 +435,11 @@ function DayCard({
     >
       {isOver && !isDragging && <div className="h-0.5 bg-accent rounded-full mb-1 -mt-0.5" />}
       <div className={`rounded-lg ${GLASS_ROW} overflow-hidden ${complete ? "opacity-75" : ""}`}>
-        <div className="planner-task flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 cursor-pointer select-none" onClick={onToggleOpen}>
+        <div
+          className="planner-task group/task flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 cursor-pointer select-none"
+          onClick={pagePath ? () => onOpenPage(pagePath) : onToggleOpen}
+          title={pagePath ? "Open its page" : undefined}
+        >
           <span className="hidden sm:flex text-line-strong cursor-grab active:cursor-grabbing shrink-0" onMouseDown={(e) => e.stopPropagation()}>
             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 16 16"><circle cx="5" cy="3" r="1.2" /><circle cx="11" cy="3" r="1.2" /><circle cx="5" cy="8" r="1.2" /><circle cx="11" cy="8" r="1.2" /><circle cx="5" cy="13" r="1.2" /><circle cx="11" cy="13" r="1.2" /></svg>
           </span>
@@ -633,7 +459,14 @@ function DayCard({
           <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 ${meta.badge}`}>{meta.label}</span>
 
           <div className="flex-1 min-w-0">
-            <h3 className={`text-sm font-semibold truncate ${complete ? "line-through text-fg-subtle " : "text-fg "}`}>{item.title}</h3>
+            <h3 className={`text-sm font-semibold truncate flex items-center gap-1.5 ${complete ? "line-through text-fg-subtle " : "text-fg "}`}>
+              <span className={`truncate ${pagePath ? "group-hover/task:underline underline-offset-2" : ""}`}>{item.title}</span>
+              {pagePath && (
+                <svg className="w-3 h-3 shrink-0 text-fg-subtle group-hover/task:text-accent-fg transition-colors" fill="none" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M6 3h7v7M13 3L5 11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </h3>
             {hasSubs && (
               <p className="text-[10px] text-fg-subtle">
                 {subDone}/{subs.length} sub-tasks{totalMin > 0 ? ` · ${fmt(totalMin)}` : ""}
@@ -714,16 +547,24 @@ function DayCard({
             </button>
           </div>
 
-          <motion.div animate={{ rotate: isOpen ? 180 : 0 }} transition={{ duration: 0.2 }} className="text-fg-subtle shrink-0">
+          <motion.button
+            type="button"
+            aria-label={isOpen ? "Hide details" : "Show details"}
+            title={isOpen ? "Hide details" : "Time spent"}
+            onClick={(e) => { e.stopPropagation(); onToggleOpen(); }}
+            animate={{ rotate: isOpen ? 180 : 0 }}
+            transition={{ duration: 0.2 }}
+            className="text-fg-subtle hover:text-fg shrink-0"
+          >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          </motion.div>
+          </motion.button>
         </div>
 
         <AnimatePresence>
           {isOpen && (
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.25 }} className="overflow-hidden">
-              <div className="border-t border-line px-4 pb-4 pt-3" onClick={(e) => e.stopPropagation()}>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-3 text-xs">
+              <div className={`border-t border-line px-4 pt-3 ${pagePath ? "pb-3" : "pb-4"}`} onClick={(e) => e.stopPropagation()}>
+                <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 text-xs ${pagePath ? "" : "mb-3"}`}>
                   <span className="flex items-center gap-1.5 text-fg-subtle">
                     <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" /><path d="M8 5v3.5l2.5 1.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
                     {daySec > 0 ? (
@@ -858,33 +699,11 @@ function DayCard({
                   </div>
                 )}
 
-                {item.source === "corestack" && (
-                  <CoreStackTopicDetail
-                    topic={coreStackTopic}
-                    note={note}
-                    checkedDays={complete ? coreStackDaysSinceChecked(item.refId) : null}
-                  />
-                )}
-                {item.source === "projects" && (
-                  <ProjectTopicDetail
-                    topic={projectTopic}
-                    note={note}
-                    checkedDays={complete ? projectDaysSinceChecked(item.refId) : null}
-                  />
-                )}
-                {item.source === "aistack" && (
-                  <AIStackTopicDetail
-                    topic={aiStackTopic}
-                    note={note}
-                    checkedDays={complete ? aiStackDaysSinceChecked(item.refId) : null}
-                  />
-                )}
                 {item.source === "interview" && (
                   <Suspense fallback={null}>
                     <LegacyInterviewDetail refId={item.refId} note={note} onNoteChange={onNoteChange} />
                   </Suspense>
                 )}
-                {item.source === "dsa" && <DsaProblemDetail problem={dsaProblem} note={note} onNoteChange={onNoteChange} isStarred={isStarred} onToggleStar={onToggleStar} solvedDays={solvedDays} />}
                 {item.source === "custom" && (
                   <div>
                     <div className="flex items-center justify-between mb-2">
@@ -1285,28 +1104,16 @@ const Planning = () => {
   const [pjCompleted, setPjCompleted] = useState(() => loadJSON(KEYS.PJ_COMPLETED, {}));
   const [pjNotes, setPjNotes] = useState(() => loadJSON(KEYS.PJ_NOTES, {}));
   const [dsaNotes, setDsaNotes] = useState(() => loadJSON(KEYS.DSA_NOTES, {}));
-  const [dsaStarred, setDsaStarredMap] = useState(() => loadJSON(KEYS.DSA_STARRED, {}));
   const [timeLog, setTimeLog] = useState(() => getTimeLog());
   const [pickerOpen, setPickerOpen] = useState(false);
   const [openItem, setOpenItem] = useState(null);
   const [calOpen, setCalOpen] = useState(false);
 
-  // The timer is saved to the account, so a refresh, another tab or another
-  // device picks it up where it is.
-  const [pomo, setPomo] = useState(loadPomo);
-  const pomoRef = useRef(pomo);
-  useEffect(() => { pomoRef.current = pomo; }, [pomo]);
-  const showPomo = useCallback((next) => {
-    pomoRef.current = next;
-    setPomo(next);
-  }, []);
-  // A change made here: shown, and saved. Only these are saved — never a
-  // timer this page merely loaded, which may be the signed-out one (see the
-  // subscription below) and would overwrite the account's running timer.
-  const commitPomo = useCallback((next) => {
-    showPomo(next);
-    saveJSON(KEYS.POMO_STATE, storedPomo(next));
-  }, [showPomo]);
+  // The timer is saved to the account, so a refresh, another page, another
+  // tab or another device picks it up where it is (Data/pomo). While this
+  // page is open it runs the timer; elsewhere the floating clock does.
+  const { pomo, start: startPomo, extend: extendPomo, pause: pausePomo, resume: resumePomo, stop: stopPomo, stopOn: stopPomoOn } = usePomo();
+  const navigate = useNavigate();
 
   const [dragIdx, setDragIdx] = useState(null);
   const [overIdx, setOverIdx] = useState(null);
@@ -1328,7 +1135,6 @@ const Planning = () => {
         if (key === KEYS.PJ_COMPLETED) setPjCompleted(loadJSON(KEYS.PJ_COMPLETED, {}));
         if (key === KEYS.PJ_NOTES) setPjNotes(loadJSON(KEYS.PJ_NOTES, {}));
         if (key === KEYS.DSA_NOTES) setDsaNotes(loadJSON(KEYS.DSA_NOTES, {}));
-        if (key === KEYS.DSA_STARRED) setDsaStarredMap(loadJSON(KEYS.DSA_STARRED, {}));
         if (key === KEYS.TIME_LOG) setTimeLog(getTimeLog());
         if (key === KEYS.PLAN_DAYS) {
           setItems(getDay(currentRef.current));
@@ -1336,73 +1142,14 @@ const Planning = () => {
           // Deferred: not a write from inside the sync layer's own update.
           if (info.remote || info.account) setTimeout(migrateCardTime, 0);
         }
-        // The timer changed in another tab or on another device — or the
-        // account changed: on a refresh this page opens before sign-in is
-        // restored, so at first it read the signed-out timer (none).
-        if (key === KEYS.POMO_STATE && (info.remote || info.external || info.account || info.blocked)) {
-          showPomo(loadPomo());
-        }
       }),
-    [showPomo]
+    []
   );
-
-  const isRunning = pomo?.status === "running";
-  useEffect(() => {
-    if (!isRunning) return undefined;
-    const tick = () => {
-      const p = pomoRef.current;
-      if (!p || p.status !== "running") return;
-      const { pomo: advanced, entered } = advancePomo(p);
-      if (advanced === p) return;
-      // One sound for however many sessions went by while the tab was hidden.
-      const last = entered[entered.length - 1];
-      if (last === "complete") playSound("timerDone");
-      else if (last !== undefined) playSound(advanced.sessions[last].type === "work" ? "focusStart" : "breakStart");
-      if (advanced.status !== "complete") {
-        showPomo(advanced);
-        return;
-      }
-      // Finished: log its time and save it as done — going by the saved
-      // timer, which another tab or device may have paused, extended, stopped
-      // or finished already (that change may not have reached this page yet).
-      const saved = loadPomo();
-      if (sameTimer(saved, advanced) && saved.status === "complete") commitPomo(flushPomo(saved));
-      else showPomo(saved);
-    };
-    // Twice a second, so the display never skips a second through timer
-    // jitter; each tick advances by the clock, however late it runs.
-    const id = setInterval(tick, 500);
-    // Coming back to the tab: catch up at once, not on the next (throttled) tick.
-    const onVisible = () => {
-      if (document.visibilityState === "visible") tick();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [isRunning, showPomo, commitPomo]);
-
-  const toggleStar = useCallback((id) => {
-    const next = !dsaStarred[id];
-    setDsaStarred(id, next);
-    setDsaStarredMap((m) => ({ ...m, [id]: next }));
-  }, [dsaStarred]);
 
   const persist = useCallback((next) => {
     setItems(next);
     setDay(current, next);
   }, [current]);
-
-  // Log the timer's time and stop it, if it's timing this card — or, given a
-  // subUid, that sub-task (null: the card itself, not one of its sub-tasks).
-  const stopPomoOn = useCallback((itemUid, subUid) => {
-    const p = pomoRef.current;
-    if (!p || p.itemUid !== itemUid) return;
-    if (subUid !== undefined && (p.subItemUid || null) !== subUid) return;
-    flushPomo(p);
-    commitPomo(null);
-  }, [commitPomo]);
 
   const resolve = useCallback((item) => {
     if (demo) return { complete: demo.complete.has(item.uid), note: "" };
@@ -1512,39 +1259,6 @@ const Planning = () => {
       return { ...i, subItems: subs, completed: subs.length > 0 ? allDone : i.completed };
     }));
   }, [items, persist, stopPomoOn]);
-
-  const startPomo = useCallback((item, subItem) => {
-    if (!requireAuth("Sign in to time your focus sessions — the time is saved to your account.")) return;
-    const target = subItem || item;
-    const mins = target.estimatedMinutes || 25;
-    const sessions = buildSessions(mins);
-    if (!sessions.length) return;
-    playSound("focusStart");
-    commitPomo({
-      id: uid(),
-      itemUid: item.uid,
-      subItemUid: subItem?.uid || null,
-      // Its time is logged against this card, on the day it started.
-      card: cardRef(item),
-      day: dateKey(),
-      itemTitle: subItem ? `${item.title} → ${subItem.title}` : item.title,
-      sessions,
-      currentIdx: 0,
-      remaining: sessions[0].duration,
-      status: "running",
-      anchor: Date.now(),
-      flushedSec: 0,
-    });
-  }, [commitPomo]);
-
-  const extendPomo = useCallback((addMinutes) => {
-    const p = pomoRef.current;
-    const extra = buildSessions(addMinutes);
-    if (!p || !extra.length) return;
-    const sessions = [...p.sessions, ...extra];
-    commitPomo({ ...p, sessions, currentIdx: p.sessions.length, remaining: extra[0].duration, status: "running", anchor: Date.now() });
-    playSound("focusStart");
-  }, [commitPomo]);
 
   const handleDragStart = useCallback((e, idx) => {
     setDragIdx(idx);
@@ -1715,10 +1429,10 @@ const Planning = () => {
               {pomo && (
                 <PomodoroTimer
                   pomo={pomo}
-                  onPause={() => { const np = flushPomo(pomoRef.current); commitPomo(np ? { ...np, status: "paused", anchor: undefined } : null); }}
-                  onResume={() => { const p = pomoRef.current; if (p) commitPomo({ ...p, status: "running", anchor: Date.now() }); }}
-                  onStop={() => { flushPomo(pomoRef.current); commitPomo(null); }}
-                  onDismiss={() => { flushPomo(pomoRef.current); commitPomo(null); }}
+                  onPause={pausePomo}
+                  onResume={resumePomo}
+                  onStop={stopPomo}
+                  onDismiss={stopPomo}
                   onExtend={extendPomo}
                 />
               )}
@@ -1756,9 +1470,7 @@ const Planning = () => {
                         onToggleComplete={() => toggleComplete(item)}
                         onNoteChange={(val) => changeNote(item, val)}
                         onRemove={() => removeItem(item.uid)}
-                        isStarred={item.source === "dsa" ? !!dsaStarred[item.refId] : false}
-                        onToggleStar={item.source === "dsa" ? toggleStar : undefined}
-                        solvedDays={item.source === "dsa" && complete ? dsaDaysSinceSolved(item.refId) : null}
+                        onOpenPage={(path) => navigate(path, { state: { planUid: item.uid } })}
                         moveLabel={isToday ? "Tomorrow" : "Today"}
                         onMove={() => moveItem(item, isToday ? addDays(current, 1) : today)}
                         onTimeChange={updateItemTime}

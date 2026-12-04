@@ -97,3 +97,10 @@ html .Toastify__toast--warning {
 html .Toastify__toast button {
   color: #c4b5fd;
 }
+
+/* The focus timer's corner clock (components/FloatingTimer): fades in. */
+.floating-clock { animation: floating-clock-in 0.18s ease-out; }
+@keyframes floating-clock-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}

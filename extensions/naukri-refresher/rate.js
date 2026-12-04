@@ -18,7 +18,7 @@ import { payKey, confidentPay } from './pay-lib.js';
 import { RATE, profileSummary, buildInput, requestBody, payRequestBody, firstJson, payFromAnswer, dbgOf, normText, outputText, usageOf, scoreRating, rateHash, keyHint, parseWait, scrub } from './rate-lib.js';
 import { byParser, RULES_VERSION } from './jobs-lib.js';
 import { withinFinderWeek } from './finder-window.js';
-import { finderRequest, finderVerdict } from './finder-rating.js';
+import { scoreRequest, parseScore, JD_CHARS, SCORE_MODELS } from './score-lib.js';
 
 const ext = globalThis.browser ?? globalThis.chrome;
 export const GROQ_MATCH = 'https://api.groq.com/*';
@@ -106,19 +106,24 @@ export async function callGroq({ key, model, input, profile = 'backend', body = 
  * A key that hasn't answered yet gets one call at a time, so a bad key costs one call. A key Groq
  * rejects is left out (the worker sets that).
  */
-export function keyPool(keys, start = Math.floor(Math.random() * Math.max(1, keys.length)), ledger = {}) {
+export function keyPool(keys, start = Math.floor(Math.random() * Math.max(1, keys.length)), ledger = {}, models = null) {
   const L = RATE.keyLimits;
   const share = RATE.keyShare;
   const cap = { rpm: Math.floor(L.rpm * share), tpm: Math.floor(L.tpm * share), rpd: Math.floor(L.rpd * share), tpd: Math.floor(L.tpd * share) };
-  const slots = keys.map((key) => {
-    const hint = keyHint(key);
+  // One slot per key and model: Groq's limits are per model, so each model on a key has its own
+  // quota. With no models given, one slot per key (the caller's model).
+  const pairs = Array.isArray(models) && models.length
+    ? models.flatMap((model) => keys.map((key) => ({ key, model })))
+    : keys.map((key) => ({ key, model: null }));
+  const slots = pairs.map(({ key, model }) => {
+    const hint = model ? `${keyHint(key)} ${String(model).split('/').pop()}` : keyHint(key);
     const day = ledger[hint] || (ledger[hint] = { calls: 0, ok: 0, last: '' });
     day.req = day.req || 0;
     const retired = (day.retiredUntil || 0) > Date.now();
     if (!retired) day.retiredUntil = 0; // its hour is over
     day.tok = day.tok || 0;
     return {
-      key, hint, day, recent: [], until: 0, busy: 0, proven: false, strikes: 0, limitedSince: 0,
+      key, model, hint, day, recent: [], until: 0, busy: 0, proven: false, strikes: 0, limitedSince: 0,
       dead: retired ? 'retired for an hour (Groq kept answering 429)' : null, deadKind: retired ? 'retired' : null,
     };
   });
@@ -185,7 +190,8 @@ export function keyPool(keys, start = Math.floor(Math.random() * Math.max(1, key
 }
 
 /** "Check the keys": what Groq says about each one (never a key itself), and whether it serves the model. */
-export async function checkKeys(keys, model) {
+export async function checkKeys(keys, model, models = null) {
+  const want = Array.isArray(models) && models.length ? models : [model];
   if (!keys.length) return { ok: false, short: 'no Groq key saved', keys: [] };
   if (!(await hasGroqAccess())) return { ok: false, short: 'no access to api.groq.com yet (press Save keys here to allow it)', keys: [] };
   const out = [];
@@ -200,13 +206,15 @@ export async function checkKeys(keys, model) {
     } catch { status = 0; }
     out.push({
       hint: keyHint(key),
-      ok: status === 200 && ids.includes(model),
+      ok: status === 200 && want.some((m) => ids.includes(m)),
       status,
-      msg: status === 200 ? (ids.includes(model) ? 'works' : `works, but Groq doesn't list ${model} for it`) : status === 0 ? "couldn't reach Groq" : status === 401 || status === 403 ? 'rejected' : `answered ${status}`,
+      msg: status === 200
+        ? (want.every((m) => ids.includes(m)) ? `works (${want.map((m) => m.split('/').pop()).join(', ')})` : want.some((m) => ids.includes(m)) ? `works, but Groq doesn't list ${want.filter((m) => !ids.includes(m)).join(', ')} for it` : `works, but Groq lists none of ${want.join(', ')}`)
+        : status === 0 ? "couldn't reach Groq" : status === 401 || status === 403 ? 'rejected' : `answered ${status}`,
     });
   }
   const good = out.filter((k) => k.ok).length;
-  return { ok: good > 0, keys: out, model, short: `${good} of ${out.length} key${out.length === 1 ? '' : 's'} work with ${model}` };
+  return { ok: good > 0, keys: out, model: want.join(', '), short: `${good} of ${out.length} key${out.length === 1 ? '' : 's'} work with ${want.join(', ')}` };
 }
 
 // ---------------------------------------------------------------- the queue between runs
@@ -271,7 +279,13 @@ export function startRater(queue, ctx) {
   const limitStopMs = ctx.limitStopMs ?? RATE.limitStopMs;
   const retireMs = ctx.retireMs ?? RATE.retireMs;
   counts.keys = counts.keys || {};
-  const pool = ctx.pool || keyPool(ctx.keys, undefined, counts.keys);
+  // The models the scores are spread over (each has its own quota on every key).
+  const models = Array.isArray(ctx.models) && ctx.models.length ? ctx.models : model ? [model] : SCORE_MODELS;
+  const pool = ctx.pool || keyPool(ctx.keys, undefined, counts.keys, ctx.models ? models : null);
+  const modelBad = {}; // a model Groq keeps refusing (not served, a parameter it won't take): its slots go
+  const killModel = (m, msg) => {
+    for (const s of pool.slots) if ((s.model || model) === m && !s.dead) { s.dead = msg; s.deadKind = 'model'; }
+  };
   const inflight = new Set();
   const deferred = new Set(); // malformed or failed requests wait for the next run
   let going = 0; // calls on their way: they count toward the day's cap
@@ -346,12 +360,9 @@ export function startRater(queue, ctx) {
     const resume = summaries[item.profile === 'ai' ? 'ai' : 'backend'];
     const input = item.joint ? null : buildInput({ resume, job: item.job, text: item.text, skills: item.skills || [] });
     slot.busy += 1;
-    const limit = item.promptChars;
-    const listing = item.joint && limit && item.text.length > limit
-      ? { ...item, text: item.text.slice(0, Math.ceil(limit * 0.65)) + '\n[…]\n' + item.text.slice(-Math.floor(limit * 0.35)) }
-      : item;
-    const body = item.joint ? finderRequest(model, summaries, listing) : null;
-    const r = await callGroq({ key: slot.key, model, input, profile: item.profile, body }).finally(() => { slot.busy -= 1; });
+    const slotModel = slot.model || model;
+    const body = item.joint ? scoreRequest(slotModel, summaries, item, item.promptChars || JD_CHARS) : null;
+    const r = await callGroq({ key: slot.key, model: slotModel, input, profile: item.profile, body }).finally(() => { slot.busy -= 1; });
     if (r.ok || r.kind === 'answer') {
       slot.proven = true;
       slot.strikes = 0;
@@ -371,7 +382,7 @@ export function startRater(queue, ctx) {
       const jd = `${item.job.title}\n${(item.skills || []).join(', ')}\n${item.text}`;
       const pc = ctx.payFor ? null : payCache && payCache[payKey(item.job.company)];
       const web = ctx.payFor ? ctx.payFor(item) : pc && pc.hi ? pc : null;
-      const ai = item.joint ? finderVerdict(r.answer, listing, summaries, resumes) : scoreRating(r.answer, { resume, jd, duties: item.text, experience: item.job.exp, profile: item.profile, posted: item.job.pay || null, web });
+      const ai = item.joint ? parseScore(r.answer, item) : scoreRating(r.answer, { resume, jd, duties: item.text, experience: item.job.exp, profile: item.profile, posted: item.job.pay || null, web });
       if (ai) {
         failsInRow = 0;
         k.ok += 1;
@@ -379,9 +390,10 @@ export function startRater(queue, ctx) {
         const profile = ai.profile || item.profile;
         counts.rated[profile] = (counts.rated[profile] || 0) + 1;
         if (item.joint) {
+          modelBad[slotModel] = 0;
           const p = body.messages[0].content;
-          const dbg = { p: finderRequest(model, { backend: '[Backend profile summary]', ai: '[AI profile summary]' }, listing).messages[0].content, o: r.raw, m: model, t: Date.now() };
-          onRated(item, { ...ai, t: Date.now() }, dbg, { p, o: r.raw });
+          const dbg = { p: scoreRequest(slotModel, { backend: '[Backend profile summary]', ai: '[AI profile summary]' }, item, item.promptChars || JD_CHARS).messages[0].content, o: r.raw, m: slotModel, t: Date.now() };
+          onRated(item, { ...ai, m: slotModel, t: Date.now() }, dbg, { p, o: r.raw });
           drop(item);
           return;
         }
@@ -394,20 +406,27 @@ export function startRater(queue, ctx) {
       }
       r.ok = false;
       r.kind = 'answer';
-      r.msg = item.joint ? 'the activity, score or required technology citations could not be verified' : "the model's answer had no requirements list";
+      r.msg = item.joint ? "the model's answer had no scores from 1 to 100" : "the model's answer had no requirements list";
     }
     k.last = r.msg;
     counts.last = { t: Date.now(), kind: r.kind, msg: r.msg };
     if (keyTrouble(slot, r)) return;
-    if (r.kind === 'model') { problem = r; return; }
+    // A model Groq doesn't serve, or keeps refusing (a request it won't take): that model's slots
+    // go, and the other models carry on. Only when no model is left does the run stop.
+    if (r.kind === 'model' || (item.joint && r.kind === 'bad' && !slot.proven && (modelBad[slotModel] = (modelBad[slotModel] || 0) + 1) >= 3)) {
+      killModel(slotModel, r.msg);
+      if (pool.slots.every((s) => s.dead)) problem = { ...r, kind: 'model' };
+      return;
+    }
     counts.fails += 1;
     if (r.kind === 'transient') slot.until = Math.max(slot.until, Date.now() + 5_000);
     item.tries = (item.tries || 0) + 1;
     if (item.joint) {
-      if (r.kind === 'big') item.promptChars = Math.max(750, Math.floor(listing.text.length / 2));
+      if (r.kind === 'big') item.promptChars = Math.max(1200, Math.floor((item.promptChars || JD_CHARS) / 2));
       item.lastError = r.msg;
       ctx.onRatingError?.(item, body.messages[0].content, r.raw || '', r.msg);
-      deferred.add(item.id);
+      // A bad answer is tried again on another key or model; after 3 tries it waits for the next run.
+      if (item.tries >= 3 || !['answer', 'big', 'transient'].includes(r.kind)) deferred.add(item.id);
     } else if (item.tries >= 2 || r.kind === 'big') drop(item);
     if (item.joint && (r.kind === 'answer' || r.kind === 'big')) return;
     failsInRow += 1;
@@ -522,7 +541,7 @@ export function startRater(queue, ctx) {
             problem = { kind: 'retired', until: back, msg: `every Groq key is out (retired for an hour after 5 minutes of 429s, or at its daily budget); the run pauses until ${new Date(back).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
             return;
           }
-          problem = pool.slots.every((s) => s.deadKind === 'rejected')
+          problem = pool.slots.every((s) => s.deadKind === 'rejected' || s.deadKind === 'model')
             ? { kind: 'key', msg: 'Groq rejected every key' }
             : pool.slots.some((s) => s.deadKind === 'budget')
               ? { kind: 'quota', msg: "every Groq key has used 70% of today's quota; the rest wait for tomorrow" }

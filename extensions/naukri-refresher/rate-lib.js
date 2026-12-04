@@ -39,8 +39,10 @@ export const RATE = Object.freeze({
   // Groq's free plan allows each key (each account) 30 requests and 8,000 tokens a minute, and
   // 1,000 requests and 200,000 tokens a day, on this model (console.groq.com/docs/rate-limits):
   // with 5 or 6 keys that's a few hundred ratings a day, so the keys' own limits usually come first.
-  callsPerDay: 750,
-  callsChoices: Object.freeze([0, 250, 500, 750, 1000, 1500]),
+  // v2 (2026-12-03): every eligible job of the day is scored, spread over 2-3 models per key (each
+  // model has its own quota), so the cap is high; the keys' own limits come first.
+  callsPerDay: 3000,
+  callsChoices: Object.freeze([0, 250, 500, 750, 1000, 1500, 2000, 3000, 5000]),
   maxKeys: 10,
   concurrency: 10, // calls at a time: one per key, up to 10
   timeoutMs: 60_000,
@@ -52,8 +54,8 @@ export const RATE = Object.freeze({
   // so it doesn't run into 429s. Per minute it goes by its own count and by Groq's headers (they
   // cover both browsers); per day by its own count (give each browser its own keys).
   keyLimits: Object.freeze({ rpm: 30, tpm: 8_000, rpd: 1_000, tpd: 200_000 }),
-  keyShare: 0.7,
-  callTokensGuess: 2_700, // a rating's tokens before it has seen any (your Groq usage: ~40K for 15 calls)
+  keyShare: 0.85,
+  callTokensGuess: 1_500, // a rating's tokens before it has seen any (your Groq usage: ~40K for 15 calls)
   limitBaseMs: 5_000, // a key Groq says is at its limit (429) rests 5 s, then 10, 20, 40… (or longer if Groq says so)
   limitStopMs: 5 * 60_000, // …and a key that has answered 429 for 5 minutes running, with no good answer between, is retired…
   retireMs: 60 * 60_000, // …for an hour (it's remembered across runs); with every key retired the run pauses until the first is back

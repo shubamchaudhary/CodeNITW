@@ -25,21 +25,7 @@ test('restored tracker traces contain the original listing and answer with both 
   assert.equal(recoveredFinderTrace(opening, { ...dbg, t: now - hour }), undefined);
 });
 
-test('Naukri admits each dated eligible card regardless of its salary, title, company or chips', () => {
-  for (const experience of ['0-2 Yrs', '2-6 Yrs', '2+ years', 'up to 3 years', '1 year to 4 years', 'minimum 1 year', '']) {
-    const c = card({ title: 'Frontend Engineer', companyName: 'Accenture', tagsAndSkills: 'MERN',
-      placeholders: [{ type: 'experience', label: experience }, { type: 'salary', label: '8-10 LPA' }] });
-    assert.equal(c.keep, true);
-    assert.equal(finderOpening(c, {}, now).profile, undefined);
-  }
-  for (const experience of ['2.5-5 Yrs', '3+ years', '0-1 Yrs', 'max 1 year', 'minimum 3 years', 'Fresher']) {
-    assert.equal(card({ placeholders: [{ type: 'experience', label: experience }] }).keep, false, experience);
-  }
-  assert.equal(card({ isApplied: true }).keep, false);
-  assert.equal(card({ createdDate: null, footerPlaceholderLabel: '' }).keep, false);
-  assert.equal(card({ createdDate: now - 47 * hour, footerPlaceholderLabel: '2 days ago' }).keep, true);
-  assert.equal(card({ createdDate: now - 48 * hour, footerPlaceholderLabel: '2 days ago' }).keep, false);
-});
+// Admission (v11: experience, posted pay, excluded companies only) is in score.test.mjs.
 
 test('only disclosed closed pay ranges supply a numeric ceiling', () => {
   assert.equal(finderSalary({ salaryText: '12+ LPA' }).pay, undefined);
@@ -169,35 +155,4 @@ test('the backlog survives quota and the 48-hour discovery window, including job
   assert.deepEqual(queue.map(i => i.id), batch.filter(i => i.id !== '42').map(i => i.id));
 });
 
-test('five keys share distinct jobs, invalid evidence stays queued, exact prompts survive and unrelated jobs can finish', async t => {
-  const jobs = Array.from({ length: 10 }, (_, i) => ({ ...item, id: String(i),
-    post: now - (i < 5 ? 8 : 1) * 24 * hour, job: { ...item.job, title: 'Role ' + i } }));
-  const requests = [];
-  const seen = [];
-  const errors = [];
-  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
-    const prompt = JSON.parse(opts.body).messages[0].content;
-    const id = prompt.match(/Title: Role (\d+)/)[1];
-    requests.push({ id, prompt, key: opts.headers.authorization });
-    await new Promise(resolve => setTimeout(resolve, 5));
-    const raw = JSON.stringify(Number(id) < 5 ? { ...answer, duties: [777] } : { ...answer, score: 21, primary: 'other', duties: [], stack: [] });
-    return new Response(JSON.stringify({ choices: [{ message: { content: raw } }] }));
-  });
-  const counts = { calls: 0, rated: {}, tokens: { input: 0, cached: 0, output: 0 }, fails: 0 };
-  const rater = startRater(jobs, { keys: [1, 2, 3, 4, 5].map(n => 'mock-key-' + n), model: RATE.model, resumes: TEST_RESUME, callsPerDay: 50, counts,
-    onRated: (it, ai, site, local) => seen.push({ id: it.id, ai, site, local }),
-    onRatingError: (it, p, o) => errors.push({ id: it.id, p, o }) });
-  await rater.drain(2000);
-  assert.equal(new Set(requests.map(x => x.key)).size, 5);
-  assert.equal(requests.length, 10);
-  assert.deepEqual(requests.slice(0, 5).map(x => x.id).sort(), ['5', '6', '7', '8', '9'], 'rate visible jobs before expired backlog');
-  assert.deepEqual(jobs.map(x => x.id).sort(), ['0', '1', '2', '3', '4']);
-  assert.equal(seen.length, 5);
-  for (const x of seen) {
-    assert.equal(x.local.p, requests.find(r => r.id === x.id).prompt);
-    assert.ok(x.site.p.includes('[AI profile summary]'));
-    assert.ok(x.ai.rej);
-  }
-  for (const x of errors) assert.deepEqual(JSON.parse(x.o).duties, [777]);
-  assert.equal(errors.length, 5);
-});
+// The rater's v2 scoring (two scores, no citation checks) is in score.test.mjs.

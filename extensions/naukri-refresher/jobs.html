@@ -46,7 +46,7 @@
 <body>
   <main>
     <h1>Job finder</h1>
-    <p class="muted">The finder reads Naukri search results from the last 48 hours for your experience range. Groq checks each eligible job description for primary Java backend or GenAI application work. A match requires your selected résumé to cover at least 80% of the required stack. Open the report to inspect decisions and pending jobs.</p>
+    <p class="muted">The finder reads Naukri search results from the last day for your experience range. Only experience, a posted salary under 18 LPA and your excluded companies are filtered before Groq; Groq scores every other job 1–100 for Backend and for AI. Every job is saved to your site's database. Open the report to inspect decisions and pending jobs.</p>
 
     <div id="halted" class="card bad" hidden>
       <b>Paused:</b> <span id="haltedMsg"></span>
@@ -102,7 +102,7 @@
       <button id="rescan" type="button" class="secondary" title="Forget what it judged and start the sweep again from every search's first page. Your site keeps its jobs.">Re-scan</button>
       <a class="btn" href="jobs-report.html" target="_blank" style="display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:6px;color:var(--text);text-decoration:none;font:600 13px system-ui,sans-serif" title="Every listing it judged, why, the JDs it read and the prompts it sent">Open the report</a>
       <button id="unlock" type="button" class="secondary" hidden title="The page says a run is going, but none is (a run that died, or the extension was reloaded): clears it so the buttons work again">Unlock</button>
-      <button id="startOver" type="button" class="secondary" title="Delete every job the finder put on your site (both lists), forget everything it read, and read every listing of the last 48 hours again, now">Start fresh…</button>
+      <button id="startOver" type="button" class="secondary" title="Delete every job the finder put on your site (both lists), forget everything it read, and read every listing of the last day again, now">Start fresh…</button>
     </div>
     <div id="startOut" class="out" hidden></div>
 
@@ -122,9 +122,9 @@
       </div>
       <div id="keysOut" class="out" hidden></div>
       <div class="row" style="margin-top:10px">
-        <label for="rateModel" class="small">Model</label>
-        <input id="rateModel" type="text" autocomplete="off" spellcheck="false" aria-label="Groq model" style="max-width:280px">
-        <button id="saveModel" type="button" class="secondary">Save model</button>
+        <label for="rateModel" class="small">Models</label>
+        <input id="rateModel" type="text" autocomplete="off" spellcheck="false" aria-label="Groq models, comma-separated" title="Each model has its own Groq quota on every key, so scores are spread over all of them. Known: openai/gpt-oss-20b, qwen/qwen3.8-27b, openai/gpt-oss-120b (DeepLogLens uses 120b)" style="max-width:340px">
+        <button id="saveModel" type="button" class="secondary">Save models</button>
         <label for="rateCalls" class="small">At most</label>
         <select id="rateCalls" aria-label="Groq calls a day in this browser"></select>
         <span class="small">Groq calls a day in this browser</span>

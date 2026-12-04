@@ -711,7 +711,7 @@ async function suite(d, mock) {
     assert.equal(mock.state.radarPosts.length, 0, 'connecting uploads nothing');
   });
 
-  const excluded = [5, 8, 24, 65, 68].map(EXPECT.idOf);
+  const excluded = [5, 6, 8, 24, 65, 68, 69].map(EXPECT.idOf); // v11: years, posted pay, age, applied, excluded company
   const eligible = [...new Set(Object.values(fixtures()).flat(2).map(x => x.jobId))].filter(id => !excluded.includes(id));
   const readable = eligible.filter(id => ![63, 66, 67].map(EXPECT.idOf).includes(id));
   const queuedIds = async () => (await getStore('jobsRateQ')).jobsRateQ.items.map(i => i.id).sort();
@@ -724,7 +724,7 @@ async function suite(d, mock) {
     const s = await waitRun(t0);
     assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
     const pages = mock.searchPages();
-    assert.ok(pages.some((p) => p.path === '/java-spring-boot-developer-jobs' && /experience=2/.test(p.search) && /jobAge=3/.test(p.search)), "Naukri's own filters in the URL");
+    assert.ok(pages.some((p) => p.path === '/java-spring-boot-developer-jobs' && /experience=2/.test(p.search) && /jobAge=1/.test(p.search)), "Naukri's own filters in the URL");
     assert.ok(pages.some((p) => p.path === '/java-spring-boot-developer-jobs-2'), 'went on to page 2: Naukri says there are more');
     assert.ok(!pages.some((p) => p.path === '/java-spring-boot-developer-jobs-3'), "stopped once Naukri's total was read");
     // Every page of every search, one page of each search in turn.
@@ -758,9 +758,10 @@ async function suite(d, mock) {
     assert.match(page.sweep, /^Sweep 1 read every page of all 3 searches \(4 pages/, page.sweep);
     assert.doesNotMatch(page.next, /Not responding/, page.next);
     assert.match(page.rules, /Every listing, not a sample/);
-    assert.match(page.rules, /last 48 hours/);
-    assert.match(page.rules, /at least 80% required stack coverage/);
-    assert.match(page.rules, /Unknown experience goes to Groq/);
+    assert.match(page.rules, /last 1 day/);
+    assert.match(page.rules, /excluded companies/);
+    assert.match(page.rules, /unknown experience goes to Groq/);
+    assert.match(page.rules, /top 200/);
   });
 
   await step('a later run sweeps every page of every search again and queues both new listings once', async () => {
@@ -893,7 +894,7 @@ async function suite(d, mock) {
     assert.equal((await jobs()).rating.keys.length, 5);
     const check = await d.msg({ type: 'jobsKeyCheck' });
     assert.equal(check.ok, true, JSON.stringify(check));
-    assert.deepEqual(check.keys.map((k) => k.msg), ['rejected', 'works', 'works', 'works', 'works']);
+    assert.deepEqual(check.keys.map((k) => k.msg), ['rejected', ...Array(4).fill('works (gpt-oss-20b, qwen3.8-27b)')]);
     const t1 = Date.now();
     assert.equal((await d.msg({ type: 'jobsRateNow' })).result.kind, 'started');
     s = await waitRate(t1, 210000);
@@ -902,26 +903,28 @@ async function suite(d, mock) {
     const successful = mock.state.groqCalls.filter(c => [GROQ_KEYS.good, GROQ_KEYS.good2, GROQ_KEYS.good3].includes(c.key));
     assert.equal(successful.length, waiting, 'one successful score per readable eligible JD');
     assert.equal(mock.state.payLookups.length, 0);
+    // v2: every scored job goes to the database with both scores, on the list it scores higher on.
     const posted = mock.state.radarPosts.flatMap(p => p.openings);
     const byId = Object.fromEntries(posted.map(o => [o.openingId, o]));
+    assert.equal(posted.length, waiting, 'every scored job is stored');
     for (const o of posted) {
-      assert.equal(o.ai.v, 5);
-      assert.ok(o.dbg.p.includes('[Backend profile summary]'));
-      assert.ok(!o.dbg.p.includes('Documented skills:'));
+      assert.ok(o.ai.backend >= 1 && o.ai.backend <= 100 && o.ai.ai >= 1 && o.ai.ai <= 100, JSON.stringify(o.ai));
+      assert.equal(o.ai.s, Math.max(o.ai.backend, o.ai.ai));
     }
+    assert.ok(!JSON.stringify(mock.state.dbPosts).includes('Documented skills:'), 'the resume summaries never go to the site');
     assert.equal(byId[EXPECT.idOf(41)].profile, 'ai');
-    assert.equal(byId[EXPECT.idOf(41)].ai.fit, 100);
-    assert.equal(byId[EXPECT.idOf(41)].ai.match, true);
+    assert.equal(byId[EXPECT.idOf(41)].ai.s, 85);
     assert.equal(byId[EXPECT.idOf(11)].profile, 'ai', 'a backend search can discover AI work');
     assert.equal(byId[EXPECT.idOf(61)].profile, 'backend');
     assert.equal(byId[EXPECT.idOf(31)].profile, 'backend', 'a short JD was read from the correct job record');
     assert.equal(byId[EXPECT.idOf(12)].apply, 'company');
-    assert.ok(!byId[EXPECT.idOf(6)], 'salary ceiling below 18');
-    assert.ok(!byId[EXPECT.idOf(71)], 'neither profile');
-    for (const n of [41, 71, 6]) {
+    assert.ok(!byId[EXPECT.idOf(6)], 'salary ceiling below 18: never sent to the LLM');
+    assert.ok(!successful.some(c => c.body.messages[0].content.includes('Company: Company 6\n')), 'no Groq call for it');
+    assert.equal(byId[EXPECT.idOf(71)].ai.s, 25, 'a MERN job is scored low, not hidden by a parser');
+    for (const n of [41, 71]) {
       const { doc } = await d.msg({ type: 'jobsAuditDoc', id: EXPECT.idOf(n) });
       assert.ok(successful.some(c => c.body.messages[0].content === doc.dbg.p), 'exact local prompt');
-      assert.equal(typeof JSON.parse(doc.dbg.o).score, 'number');
+      assert.equal(typeof JSON.parse(doc.dbg.o).backend, 'number');
     }
   });
 
@@ -962,7 +965,9 @@ async function suite(d, mock) {
       assert.equal(s.halted, null);
       assert.ok(s.rating.retryAt, seen);
       const hint = s.rating.keys[0];
-      assert.ok(s.rating.today.keys[hint].retiredUntil > 0);
+      // One ledger entry per key and model ("…abcd gpt-oss-20b"): the key's slots.
+      const retired = (st) => Object.entries(st.rating.today.keys).filter(([h]) => h.startsWith(hint)).map(([, k]) => k.retiredUntil || 0);
+      assert.ok(retired(s).some((t) => t > 0), JSON.stringify(s.rating.today.keys));
       // (A job from the step before is already waiting for its rating, so the run pauses at its first page.)
       assert.ok(!mock.state.radarPosts.flatMap((p) => p.openings).some((o) => o.openingId === EXPECT.idOf(56) && o.ai), 'nothing rated while every key is out');
       // Still paused while the hour lasts: waking it up does nothing.
@@ -981,7 +986,7 @@ async function suite(d, mock) {
       s = await jobs();
       assert.equal(s.halted, null, JSON.stringify({ run: s.lastRun, halted: s.halted }));
       assert.ok(ratedPosts().length, 'rated once the key was back: the sweep carried on where it stopped');
-      assert.equal(s.rating.today.keys[hint].retiredUntil || 0, 0);
+      assert.ok(retired(s).every((t) => t === 0));
 
       // Retired again; Resume brings the key back at once.
       mock.state.groqMode = 'limit';
@@ -993,7 +998,7 @@ async function suite(d, mock) {
       mock.state.groqMode = 'ok';
       s = await d.msg({ type: 'jobsResume' });
       assert.equal(s.halted, null);
-      assert.equal(s.rating.today.keys[hint].retiredUntil || 0, 0, 'Resume forgets the retirement');
+      assert.ok(retired(s).every((t) => t === 0), 'Resume forgets the retirement');
     } finally {
       mock.state.groqMode = 'ok';
       mock.state.srpExtra = [];
@@ -1002,20 +1007,25 @@ async function suite(d, mock) {
     }
   });
 
-  await step("the optional Instahyre company list cannot remove a Naukri LLM match", async () => {
+  await step("a company you add to the excluded list is dropped before the LLM (v11)", async () => {
     const names = (await jobs()).lowPay.names;
-    await d.msg({ type: 'jobsSave', patch: { lowPay: [...names, 'Company 12'] } });
-    await d.msg({ type: 'jobsRescan' });
-    const before = mock.state.radarPosts.length;
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    const s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    const posts = mock.state.radarPosts.slice(before);
-    assert.ok(!posts.some(p => (p.remove || []).some(r => r.openingId === EXPECT.idOf(12))));
-    assert.ok(!mock.state.groqCalls.some(c => c.t >= t0 && c.body.messages[0].content.includes('Company: Company 12\n')), 'cached decision reused');
-    await d.msg({ type: 'jobsSave', patch: { lowPay: null, groqKeys: [] } });
-    await setStore({ jobsDev: null });
+    try {
+      await d.msg({ type: 'jobsSave', patch: { lowPay: [...names, 'Company 12'] } });
+      const wasQueued = (await queuedIds()).includes(EXPECT.idOf(12));
+      await d.msg({ type: 'jobsRescan' });
+      const t0 = Date.now();
+      await d.msg({ type: 'jobsNow' });
+      const s = await waitRun(t0);
+      assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
+      if (!wasQueued) {
+        assert.ok(!mock.state.groqCalls.some(c => c.t >= t0 && c.body.messages[0].content.includes('Company: Company 12\n')), 'no Groq call for an excluded company');
+        const { entries } = await d.msg({ type: 'jobsAudit' });
+        assert.ok(entries.some((x) => /excluded company \(company 12\)/.test(x.w || '')), 'the report says why');
+      }
+    } finally {
+      await d.msg({ type: 'jobsSave', patch: { lowPay: null, groqKeys: [] } });
+      await setStore({ jobsDev: null });
+    }
   });
 
   await step('a later run retries unreadable jobs and skips every completed JD', async () => {

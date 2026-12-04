@@ -293,7 +293,7 @@ test("the day's call cap: no more Groq calls than the settings allow; the best j
   assert.deepEqual(rated, ['top', 'mid']);
   assert.equal(calls.length, 2);
   assert.deepEqual(queue.map((i) => i.id), ['low'], 'the rest wait for tomorrow');
-  assert.equal(RATE.callsPerDay, 750, '750 a browser: 1,500 a day with two');
+  assert.equal(RATE.callsPerDay, 3000, "every eligible job of the day is scored: the keys' own limits come first");
 });
 
 test('a key at its limit rests longer each time; 429 for 5 minutes running retires it for an hour, and with every key retired the run pauses until the first is back', async () => {
@@ -352,28 +352,40 @@ test('every key rejected, or at its daily limit: the worker stops and says why',
   assert.equal(rater.problem && rater.problem.kind, 'quota');
 });
 
-test("each key stays under 70% of Groq's free limits: a minute's tokens and requests, a day's, and what Groq's headers say", () => {
+test("each key stays under 85% of Groq's free limits: a minute's tokens and requests, a day's, and what Groq's headers say", () => {
   const ledger = {};
   const pool = keyPool([KEY('a')], 0, ledger);
-  assert.deepEqual(pool.cap, { rpm: 21, tpm: 5600, rpd: 700, tpd: 140000 });
+  assert.deepEqual(pool.cap, { rpm: 25, tpm: 6800, rpd: 850, tpd: 170000 });
   const now = 5_000_000;
   const s = pool.take(now);
-  pool.used(s, { input: 3000, cached: 0, output: 300 }, now); // 3,300 counted
-  assert.equal(pool.take(now), null, 'another 2,800 or so would pass 5,600 tokens this minute');
+  pool.used(s, { input: 6000, cached: 0, output: 300 }, now); // 6,300 counted
+  assert.equal(pool.take(now), null, 'another call would pass 6,800 tokens this minute');
   assert.equal(pool.slots[0].until, now + 60_000, 'it rests until that call leaves the minute');
   assert.ok(pool.take(now + 60_001));
   pool.used(s, { input: 2000, cached: 1800, output: 200 }, now + 60_001); // cached tokens don't count: 400
-  assert.equal(ledger['…aaaa'].tok, 3700);
+  assert.equal(ledger['…aaaa'].tok, 6700);
   assert.equal(ledger['…aaaa'].req, 2, "the day's tally is kept per key");
-  ledger['…aaaa'].req = 700;
+  ledger['…aaaa'].req = 850;
   assert.equal(pool.take(now + 200_000), null);
-  assert.equal(pool.slots[0].deadKind, 'budget', "700 requests: done for the day");
+  assert.equal(pool.slots[0].deadKind, 'budget', "850 requests: done for the day");
   const p2 = keyPool([KEY('b')], 0, {});
-  p2.note(p2.slots[0], { requestsLeft: 250, tokensLeft: 8000 }, now);
-  assert.equal(p2.slots[0].deadKind, 'budget', "Groq says under 30% of the day's requests are left (another browser used them)");
+  p2.note(p2.slots[0], { requestsLeft: 100, tokensLeft: 8000 }, now);
+  assert.equal(p2.slots[0].deadKind, 'budget', "Groq says under 15% of the day's requests are left (another browser used them)");
   const p3 = keyPool([KEY('c')], 0, {});
-  p3.note(p3.slots[0], { requestsLeft: 900, tokensLeft: 2000, tokensReset: 15_000 }, now);
-  assert.equal(p3.slots[0].until, now + 15_000, "under 30% of the minute's tokens left: it rests until Groq's reset");
+  p3.note(p3.slots[0], { requestsLeft: 900, tokensLeft: 1000, tokensReset: 15_000 }, now);
+  assert.equal(p3.slots[0].until, now + 15_000, "under 15% of the minute's tokens left: it rests until Groq's reset");
+});
+
+test('one slot per key and model: each model has its own quota on every key', () => {
+  const ledger = {};
+  const pool = keyPool([KEY('a'), KEY('b')], 0, ledger, ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b']);
+  assert.equal(pool.slots.length, 4);
+  assert.deepEqual(pool.slots.map((s) => s.hint), ['…aaaa gpt-oss-20b', '…bbbb gpt-oss-20b', '…aaaa qwen3.8-27b', '…bbbb qwen3.8-27b']);
+  assert.deepEqual(new Set(pool.slots.map((s) => s.model)), new Set(['openai/gpt-oss-20b', 'qwen/qwen3.8-27b']));
+  ledger['…aaaa gpt-oss-20b'].req = 850;
+  const taken = [pool.take(1), pool.take(1), pool.take(1)].map((s) => s && s.hint);
+  assert.ok(!taken.includes('…aaaa gpt-oss-20b'), 'a model at its daily budget on one key leaves the other models on that key free');
+  assert.ok(taken.includes('…aaaa qwen3.8-27b'));
 });
 
 test('the queue between runs: the last 48 hours, not rated yet, best first, no repeats', () => {
