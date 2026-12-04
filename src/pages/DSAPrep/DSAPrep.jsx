@@ -48,6 +48,8 @@ const DSAPrep = () => {
   const mobile = useMobileLayout();
   const location = useLocation();
   const linkedTopic = new URLSearchParams(location.search).get("topic");
+  // A plan card opens the page at its problem: ?topic=…&problem=<id>.
+  const linkedProblem = new URLSearchParams(location.search).get("problem");
   const pendingJump = useRef(null);
   const listRef = useRef(null);
   const searchRef = useRef(null);
@@ -114,7 +116,18 @@ const DSAPrep = () => {
     if (!heading) return;
     heading.scrollIntoView({ block: "start", behavior: "instant" });
     pendingJump.current = null;
-  }, [authReady, selectedTopic, location.key, filter, nameQuery]);
+    // Then on to the problem itself, once its topic has opened, and flash it.
+    if (!linkedProblem) return;
+    const t = setTimeout(() => {
+      const row = document.getElementById(`dsa-problem-${linkedProblem}`);
+      if (!row) return;
+      row.scrollIntoView({ block: "center", behavior: "smooth" });
+      row.classList.remove("dsa-flash");
+      void row.offsetWidth; // restart the animation on a second visit
+      row.classList.add("dsa-flash");
+    }, 320);
+    return () => clearTimeout(t);
+  }, [authReady, selectedTopic, location.key, filter, nameQuery, linkedProblem]);
   // Signing out while a priority chip is on would leave a filter no one can see.
   useEffect(() => {
     if (!owner) setFilter((f) => (DSA_PRIORITIES.includes(f) ? "ALL" : f));
@@ -509,7 +522,7 @@ function QuestionRow({ problem, showPriority, topicName, isSolved, isStarred, is
       : { label: "Med", badge: "bg-warning-subtle text-warning-fg border-line   " };
 
   return (
-    <div>
+    <div id={`dsa-problem-${problem.id}`} className="rounded-lg scroll-mt-20">
       <div
         onClick={() => setShowNotes((s) => !s)}
         className={`practice-row group flex items-center gap-2.5 rounded-lg px-3 py-2.5 cursor-pointer transition-all ${

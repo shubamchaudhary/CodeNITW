@@ -1,6 +1,4 @@
-# Spring Part 10: OAuth 2.0 and Service-to-Service Tokens
-
-Two questions come up: **"explain the OAuth 2.0 flow: authorization code vs client credentials"** (most of the time) and **"how are OAuth 2.0 and JWT related?"**.
+# OAuth 2.0 and Service-to-Service Tokens
 
 ## 1. What OAuth 2.0 solves, and the four roles
 

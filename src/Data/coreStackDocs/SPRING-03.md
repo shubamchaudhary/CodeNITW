@@ -1,6 +1,4 @@
-# Spring Part 3: @ConditionalOnProperty and Auto-configuration
-
-The questions, from most to least asked: **what @ConditionalOnProperty does and its attributes**, **the other @Conditional annotations**, **writing your own auto-configuration or starter**, **use cases and feature toggles**, **injecting a bean that may not exist**, and **advantages and disadvantages**.
+# @ConditionalOnProperty and Auto-configuration
 
 ## 1. What it does
 

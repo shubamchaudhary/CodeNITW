@@ -55,7 +55,8 @@ export const STACKS = {
     matchFilter: (topic, f) => topic.priority === f,
     tag: (topic) => ({ label: topic.priority, cls: PRIORITY_TEXT[topic.priority] || "text-fg-subtle" }),
     eyebrow: (topic) => topic.sectionLabel,
-    summary: (topic) => topic.why,
+    // The "why" stays in the data, but the page opens straight on the reading.
+    summary: () => null,
     planItem: coreStackPlanItem,
     daysSinceDone: coreStackDaysSinceChecked,
     // The design system's neutral accent: ink buttons, the orange accent only

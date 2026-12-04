@@ -1,6 +1,4 @@
-# Spring Part 15: Web Attacks: SQL Injection, XSS, CSRF and CORS
-
-Four questions, asked about equally often: **what SQL injection is and how prepared statements prevent it**, **what XSS is and why a JWT in localStorage is risky**, **what CSRF is and why a stateless JWT API can disable CSRF protection**, and **what CORS is and who enforces it**.
+# Web Attacks: SQL Injection, XSS, CSRF and CORS
 
 ## 1. SQL injection
 

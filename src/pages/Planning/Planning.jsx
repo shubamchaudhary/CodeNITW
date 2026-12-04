@@ -31,6 +31,10 @@ import {
   addTime,
   setDayTime,
   migrateCardTime,
+  revisionState,
+  revisedDaysAgo,
+  setRevised,
+  REVISE_DAYS,
 } from "../../Data/planStore";
 import { fmtClock, playSound, unloggedSec, pomoCard, usePomo, planItemPath } from "../../Data/pomo";
 import { CORE_STACK_TOPICS, DSA_PROBLEMS, getDsaProblem } from "../../Data/catalog";
@@ -360,7 +364,7 @@ function PomodoroTimer({ pomo, onPause, onResume, onStop, onDismiss, onExtend })
 
 // ─── Day Card ────────────────────────────────────────────────────────────────
 function DayCard({
-  item, index, complete, note, isOpen, canComplete, isToday: dayIsToday,
+  item, index, complete, note, isOpen, canComplete, isToday: dayIsToday, revision, revisedDays,
   onToggleOpen, onToggleComplete, onNoteChange, onRemove, onMove, moveLabel, onOpenPage,
   onTimeChange, onToggleSubItem, onAddSubItem, onRemoveSubItem, onSubItemTimeChange,
   pomoActive, pomoItemUid, onStartPomo,
@@ -413,7 +417,14 @@ function DayCard({
   // A card from a page (a topic's notes, a DSA problem) opens that page on
   // click; its timer is on there too, in the floating clock. The chevron
   // still opens the card's time.
-  const pagePath = planItemPath(item, item.source === "dsa" ? getDsaProblem(item.refId)?.topic : undefined);
+  const dsaProblem = item.source === "dsa" ? getDsaProblem(item.refId) : null;
+  const pagePath = planItemPath(item, dsaProblem?.topic);
+  // A problem card (DSA, HLD) also links straight to the problem itself.
+  const problemLink = item.source === "dsa" || item.source === "hld" ? dsaProblem?.link || item.link : null;
+  const problemSite = !problemLink ? null
+    : /leetcode\.com/.test(problemLink) ? "LeetCode"
+    : /hellointerview\.com/.test(problemLink) ? "HelloInterview"
+    : "Problem";
   const subs = item.subItems || [];
   const subDone = subs.filter((s) => s.completed).length;
   const hasSubs = subs.length > 0;
@@ -451,12 +462,34 @@ function DayCard({
             className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all shrink-0 ${
               complete ? "bg-accent border-accent " : "border-line-strong hover:border-accent "
             } ${(!canComplete || parentAutoComplete) ? "opacity-50 cursor-not-allowed" : ""}`}
-            title={parentAutoComplete ? "Complete all sub-tasks to finish" : undefined}
+            title={
+              parentAutoComplete ? "Complete all sub-tasks to finish"
+              : revision === "revise" ? "Tick when you've revised it"
+              : revision === "revised" ? "Revised — click to take the revision back"
+              : undefined
+            }
           >
             {complete && <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 12 12"><path d="M2 6l3 3 5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>}
           </button>
 
           <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 ${meta.badge}`}>{meta.label}</span>
+          {/* Finished before: due for revision, or revised and good for a while. */}
+          {revision === "revise" && (
+            <span
+              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 border border-accent text-accent-fg bg-accent-subtle"
+              title={`Finished before, not revised in the last ${REVISE_DAYS} days`}
+            >
+              Revise
+            </span>
+          )}
+          {revision === "revised" && (
+            <span
+              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 border border-line text-success-fg"
+              title={`Counts as revised for ${REVISE_DAYS} days`}
+            >
+              Revised {revisedDays === 0 ? "today" : `${revisedDays}d ago`}
+            </span>
+          )}
 
           <div className="flex-1 min-w-0">
             <h3 className={`text-sm font-semibold truncate flex items-center gap-1.5 ${complete ? "line-through text-fg-subtle " : "text-fg "}`}>
@@ -529,6 +562,19 @@ function DayCard({
                   </button>
                 )}
               </>
+            )}
+
+            {problemLink && (
+              <a
+                href={problemLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`Open on ${problemSite === "Problem" ? "its site" : problemSite}`}
+                className={`flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-md border border-line text-fg-subtle hover:text-fg hover:border-line-strong ${LIGHT_BUTTON} transition-colors`}
+              >
+                <span className="hidden sm:inline">{problemSite}</span>
+                <svg className="w-3 h-3" fill="none" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3h7v7M13 3L5 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </a>
             )}
 
             {onMove && (
@@ -1105,6 +1151,9 @@ const Planning = () => {
   const [pjNotes, setPjNotes] = useState(() => loadJSON(KEYS.PJ_NOTES, {}));
   const [dsaNotes, setDsaNotes] = useState(() => loadJSON(KEYS.DSA_NOTES, {}));
   const [timeLog, setTimeLog] = useState(() => getTimeLog());
+  // When each finished card was last revised (re-read on change, so a card
+  // revised on its page or another device updates here).
+  const [revisedMap, setRevisedMap] = useState(() => loadJSON(KEYS.REVISED, {}));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [openItem, setOpenItem] = useState(null);
   const [calOpen, setCalOpen] = useState(false);
@@ -1136,6 +1185,7 @@ const Planning = () => {
         if (key === KEYS.PJ_NOTES) setPjNotes(loadJSON(KEYS.PJ_NOTES, {}));
         if (key === KEYS.DSA_NOTES) setDsaNotes(loadJSON(KEYS.DSA_NOTES, {}));
         if (key === KEYS.TIME_LOG) setTimeLog(getTimeLog());
+        if (key === KEYS.REVISED) setRevisedMap(loadJSON(KEYS.REVISED, {}));
         if (key === KEYS.PLAN_DAYS) {
           setItems(getDay(currentRef.current));
           // Cards synced from a device that hasn't moved their time out yet.
@@ -1151,15 +1201,30 @@ const Planning = () => {
     setDay(current, next);
   }, [current]);
 
+  // A card's state on the plan. A card for something finished on an earlier
+  // day is done only while its last revision is under REVISE_DAYS old;
+  // otherwise it's due for revision, and its box stays open until revised.
+  //   revision: null | "learnt" | "revised" | "revise" (Data/planStore)
   const resolve = useCallback((item) => {
-    if (demo) return { complete: demo.complete.has(item.uid), note: "" };
-    if (item.source === "custom") return { complete: !!item.completed, note: item.notes || "" };
-    if (item.source === "dsa") return { complete: !!dsaCompleted[item.refId], note: dsaNotes[item.refId] || "" };
-    if (item.source === "corestack") return { complete: !!csCompleted[item.refId], note: csNotes[item.refId] || "" };
-    if (item.source === "aistack") return { complete: !!aiCompleted[item.refId], note: aiNotes[item.refId] || "" };
-    if (item.source === "projects") return { complete: !!pjCompleted[item.refId], note: pjNotes[item.refId] || "" };
-    return { complete: !!ipCompleted[item.refId], note: ipNotes[item.refId] || "" };
-  }, [demo, ipCompleted, dsaCompleted, csCompleted, aiCompleted, pjCompleted, ipNotes, dsaNotes, csNotes, aiNotes, pjNotes]);
+    if (demo) return { complete: demo.complete.has(item.uid), note: "", revision: null };
+    if (item.source === "custom") return { complete: !!item.completed, note: item.notes || "", revision: null };
+    const { done, note } =
+      item.source === "dsa" ? { done: !!dsaCompleted[item.refId], note: dsaNotes[item.refId] }
+      : item.source === "corestack" ? { done: !!csCompleted[item.refId], note: csNotes[item.refId] }
+      : item.source === "aistack" ? { done: !!aiCompleted[item.refId], note: aiNotes[item.refId] }
+      : item.source === "projects" ? { done: !!pjCompleted[item.refId], note: pjNotes[item.refId] }
+      : { done: !!ipCompleted[item.refId], note: ipNotes[item.refId] };
+    // The retired Topics page kept no finish dates, so its cards don't revise.
+    const revision = done && item.source !== "interview" ? revisionState(item.source, item.refId) : null;
+    return {
+      complete: done && revision !== "revise",
+      note: note || "",
+      revision,
+      revisedDays: revision === "revised" ? revisedDaysAgo(item.source, item.refId) : null,
+    };
+    // revisedMap: revisionState reads it from storage; listed so a change re-resolves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo, ipCompleted, dsaCompleted, csCompleted, aiCompleted, pjCompleted, ipNotes, dsaNotes, csNotes, aiNotes, pjNotes, revisedMap]);
 
   const addItem = useCallback((item) => {
     if (item.source !== "custom" && items.some((i) => i.source === item.source && i.refId === item.refId)) return;
@@ -1193,6 +1258,17 @@ const Planning = () => {
       const next = !item.completed;
       persist(items.map((i) => (i.uid === item.uid ? { ...i, completed: next } : i)));
       if (next) playSound("taskDone");
+      return;
+    }
+
+    // Finished on an earlier day: the box is for revising it, not for
+    // un-finishing it (that's on its page).
+    const { revision } = resolve(item);
+    if (revision === "revise" || revision === "revised") {
+      const revised = revision === "revise";
+      setRevised(item.source, item.refId, revised);
+      setRevisedMap(loadJSON(KEYS.REVISED, {}));
+      if (revised) playSound("taskDone");
       return;
     }
 
@@ -1455,13 +1531,15 @@ const Planning = () => {
               ) : (
                 <div className="space-y-2">
                   {items.map((item, idx) => {
-                    const { complete, note } = resolve(item);
+                    const { complete, note, revision, revisedDays } = resolve(item);
                     return (
                       <DayCard
                         key={item.uid}
                         item={item}
                         index={idx}
                         complete={complete}
+                        revision={revision}
+                        revisedDays={revisedDays}
                         note={note}
                         isOpen={openItem === item.uid}
                         canComplete={isToday}

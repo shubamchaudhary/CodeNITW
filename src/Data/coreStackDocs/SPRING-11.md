@@ -1,6 +1,6 @@
-# Spring Part 11: Filters vs Interceptors, and Where Tenant Resolution Goes
+# Filters vs Interceptors, and Where Tenant Resolution Goes
 
-Both filters and interceptors let you run code on every request without touching each controller: logging, authentication, timing, tenant checks. The interview question is almost always the same: **"Filter vs interceptor: where does each run, and which would you use?"** The common follow-up is **where you would resolve the tenant in a multi-tenant API.**
+Both filters and interceptors let you run code on every request without touching each controller: logging, authentication, timing, tenant checks.
 
 ## 1. Where each one runs
 

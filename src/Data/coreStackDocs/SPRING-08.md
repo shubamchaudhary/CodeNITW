@@ -1,6 +1,6 @@
-# Spring Part 8: Exception Handling: @ControllerAdvice and Error Contracts
+# Exception Handling: @ControllerAdvice and Error Contracts
 
-When something goes wrong in an API (an order that does not exist, invalid input, a bug), the client should get the right status code and an error body it can understand, and every endpoint should fail the same way. Interviews ask three things here, in this order of frequency: **how do you handle exceptions globally**, **what the three annotations do**, and **what a good error response looks like**.
+When something goes wrong in an API (an order that does not exist, invalid input, a bug), the client should get the right status code and an error body it can understand, and every endpoint should fail the same way.
 
 ## 1. Global exception handling: one place for all errors
 

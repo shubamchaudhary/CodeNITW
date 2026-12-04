@@ -1,6 +1,4 @@
-# Spring Part 9: Spring Security Architecture
-
-What interviews ask, most frequent first: **how Spring Security works (the filter chain and the authentication flow)**, **authentication vs authorization and 401 vs 403**, **stateful sessions vs stateless tokens**, **where users and passwords come from**, and **how you secure a REST API**.
+# Spring Security Architecture
 
 ## 1. Authentication vs authorization, 401 vs 403
 

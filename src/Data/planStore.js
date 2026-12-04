@@ -50,6 +50,9 @@ export const KEYS = {
   // Interview Kit checklists (behavioral, STAR, HR, design, Java, LogLens).
   IK_COMPLETED: "InterviewKitCompleted",
   IK_NOTES: "InterviewKitNotes",
+  // When each finished topic or problem was last revised:
+  // { "<source>:<id>": timestamp }. A revision counts for 30 days.
+  REVISED: "RevisedTimestamps",
   PLAN_DAYS: "PlanningDays",
   // Time spent on plan cards, per day — see "Time log" below.
   TIME_LOG: "PlanningTimeLog",
@@ -297,6 +300,67 @@ export function setSourceComplete(source, id, value) {
     else delete ts[id];
     saveJSON(stampsKey, ts);
   }
+}
+
+// ─── Revision ─────────────────────────────────────────────────────────────────
+// Finishing a topic (or solving a problem) is permanent; revising it is not. A
+// revision lasts REVISE_DAYS, then the item needs revising again. Something
+// finished but never revised needs revising too — except on the day it was
+// finished, when it's fresh.
+export const REVISE_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const revisionId = (source, id) => `${source}:${id}`;
+
+function completedStampsKey(source) {
+  if (source === "dsa") return KEYS.DSA_TIMESTAMPS;
+  if (source === "corestack") return KEYS.CS_TIMESTAMPS;
+  if (source === "aistack") return KEYS.AI_TIMESTAMPS;
+  if (source === "projects") return KEYS.PJ_TIMESTAMPS;
+  if (source === "hld") return KEYS.HLD_TIMESTAMPS;
+  return null;
+}
+
+// Was it finished today (the planning day, which starts at 5 AM IST)?
+export function completedToday(source, id) {
+  const key = completedStampsKey(source);
+  const ts = key && loadJSON(key, {})[id];
+  return !!ts && dateKey(new Date(ts)) === dateKey();
+}
+
+export function getRevisedAt(source, id) {
+  return loadJSON(KEYS.REVISED, {})[revisionId(source, id)] || null;
+}
+
+// Days since the last revision (0 = today), or null if never revised.
+export function revisedDaysAgo(source, id) {
+  const ts = getRevisedAt(source, id);
+  return ts ? Math.floor((Date.now() - ts) / DAY_MS) : null;
+}
+
+// Revised within the last REVISE_DAYS?
+export function isRevisionFresh(source, id) {
+  const ts = getRevisedAt(source, id);
+  return !!ts && Date.now() - ts < REVISE_DAYS * DAY_MS;
+}
+
+// Mark it revised now, or take that back.
+export function setRevised(source, id, value) {
+  const map = loadJSON(KEYS.REVISED, {});
+  const k = revisionId(source, id);
+  if (value) map[k] = Date.now();
+  else delete map[k];
+  saveJSON(KEYS.REVISED, map);
+}
+
+// Where a finished-or-not item stands:
+//   null       not finished yet
+//   "learnt"   finished today
+//   "revised"  finished before, revised within REVISE_DAYS
+//   "revise"   finished before, not revised within REVISE_DAYS — due
+export function revisionState(source, id) {
+  if (!isSourceComplete(source, id)) return null;
+  if (completedToday(source, id)) return "learnt";
+  return isRevisionFresh(source, id) ? "revised" : "revise";
 }
 
 // How many days ago this Core Stack topic was ticked (0 = today), or null if it
@@ -555,6 +619,13 @@ export function addToPlanDay(key, item) {
   }
   setDay(key, [...items, item]);
   return true;
+}
+
+// Change a planned card's time estimate (the focus clock's minutes editor).
+export function setPlanItemMinutes(key, uid, minutes) {
+  const items = getDay(key);
+  if (!items.some((i) => i.uid === uid)) return;
+  setDay(key, items.map((i) => (i.uid === uid ? { ...i, estimatedMinutes: minutes } : i)));
 }
 
 export function removeFromPlanDay(key, source, refId) {

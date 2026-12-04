@@ -1,6 +1,4 @@
-# Spring Part 14: Actuator, Health Probes and Monitoring
-
-The questions: **"How do you monitor a Spring Boot service in production?"** (asked far more than anything else here) and **"What is Spring Boot Actuator: which endpoints, and how do you secure them?"**.
+# Actuator, Health Probes and Monitoring
 
 ## 1. How you monitor a Spring Boot service: the three signals
 

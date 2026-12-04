@@ -1,6 +1,4 @@
-# Spring Part 21: Bean Scopes
-
-The questions, from most to least asked: **a prototype bean inside a singleton**, **are singletons thread-safe**, **singleton vs prototype**, **request vs session scope**, and **Spring singleton vs GoF singleton**.
+# Bean Scopes
 
 ## 1. What a scope is
 

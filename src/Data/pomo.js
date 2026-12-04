@@ -311,15 +311,17 @@ export function usePomo() {
 
 // ─── Where a planned card lives ───────────────────────────────────────────────
 // The page a plan card opens: a topic's notes page, or the DSA list opened at
-// the problem's topic. Custom cards (and the retired Topics page's) have none.
+// the problem's topic and scrolled to the problem. Custom cards (and the retired Topics page's) have none.
 export function planItemPath(item, dsaTopic) {
   if (!item || !item.refId) return null;
   if (item.source === "corestack" || item.source === "aistack" || item.source === "projects") {
     return `/notes/${item.source}/${encodeURIComponent(item.refId)}`;
   }
   if (item.source === "dsa") {
+    // Opened at its topic, scrolled to the problem itself.
     const topic = dsaTopic || item.meta;
-    return topic ? `/dsa-prep?topic=${encodeURIComponent(topic)}` : "/dsa-prep";
+    const problem = `problem=${encodeURIComponent(item.refId)}`;
+    return topic ? `/dsa-prep?topic=${encodeURIComponent(topic)}&${problem}` : `/dsa-prep?${problem}`;
   }
   return null;
 }

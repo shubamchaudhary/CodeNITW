@@ -1,6 +1,4 @@
-# Spring Part 17: From Servlets to Spring Boot
-
-The questions, from most to least asked: **Spring vs Spring Boot**, **what @SpringBootApplication does**, **IoC and DI**, **how auto-configuration works**, **the DispatcherServlet request flow**, **the embedded server**, and, as background, **what a servlet is**.
+# From Servlets to Spring Boot
 
 ## 1. What Spring Boot adds to Spring
 

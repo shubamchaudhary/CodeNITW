@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { FiChevronDown, FiSliders } from "react-icons/fi";
 import { toast } from "react-toastify";
 import { readingList } from "./stacks";
@@ -8,6 +8,21 @@ import { LectureCard } from "./LectureCard";
 import InterviewPromptCard from "./InterviewPromptCard";
 import { hasInterviewPrompt } from "../../Data/aiStackInterview";
 import { Button, PriorityTag, Icon, buttonClass } from "../../components/ui";
+import { KEYS, subscribe, revisionState, revisedDaysAgo, setRevised, REVISE_DAYS } from "../../Data/planStore";
+
+// Where a finished topic stands on revision (Data/planStore), kept current.
+function useRevision(source, id, done) {
+  const read = () => (done ? { state: revisionState(source, id), days: revisedDaysAgo(source, id) } : { state: null, days: null });
+  const [rev, setRev] = useState(read);
+  useEffect(() => {
+    setRev(read());
+    return subscribe((key) => {
+      if (key === KEYS.REVISED || key.endsWith("Timestamps")) setRev(read());
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, id, done]);
+  return rev;
+}
 
 
 // The top of a topic page, laid out like an article: where it sits, its title,
@@ -18,6 +33,8 @@ export default function TopicLead({ stack, owner, topic, done, doneDays, planned
   const items = readingList(stack, topic);
   const tag = stack.tag(topic);
   const summary = stack.summary(topic);
+  // Finished on an earlier day: revise it every REVISE_DAYS.
+  const revision = useRevision(stack.key, topic.id, done);
 
   return (
     <header className="topic-lead mb-10">
@@ -41,6 +58,23 @@ export default function TopicLead({ stack, owner, topic, done, doneDays, planned
           <DoneCircle done={done} />
           {done ? (doneDays != null ? `Done · ${doneDays === 0 ? "today" : `${doneDays}d ago`}` : "Done") : "Mark as done"}
         </Button>
+        {(revision.state === "revise" || revision.state === "revised") && (
+          <Button
+            variant={revision.state === "revised" ? "ghost-success" : "ghost-brand"}
+            onClick={() => setRevised(stack.key, topic.id, revision.state === "revise")}
+            title={
+              revision.state === "revised"
+                ? `Counts as revised for ${REVISE_DAYS} days — click to take it back`
+                : `Not revised in the last ${REVISE_DAYS} days — click when you have`
+            }
+            className="pl-2.5"
+          >
+            <DoneCircle done={revision.state === "revised"} />
+            {revision.state === "revised"
+              ? `Revised · ${revision.days === 0 ? "today" : `${revision.days}d ago`}`
+              : "Mark revised"}
+          </Button>
+        )}
         <Button
           variant={planned ? "ghost-brand" : "ghost"}
           data-tour="add-today"

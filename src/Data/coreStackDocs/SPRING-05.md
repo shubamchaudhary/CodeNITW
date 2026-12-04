@@ -1,6 +1,4 @@
-# Spring Part 5: Controller Annotations, `ResponseEntity` and HTTP Status Codes
-
-The questions, from most to least asked: **401 vs 403**, **`@PathVariable` vs `@RequestParam`**, **`@Controller` vs `@RestController`**, **the status after create, update and delete**, **`ResponseEntity`**, **400 vs 422**, **500 vs 503**, **`@RequestBody`**, and, rarely, **3xx and 1xx**.
+# Controller Annotations, `ResponseEntity` and HTTP Status Codes
 
 ## 1. HTTP status codes
 

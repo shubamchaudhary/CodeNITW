@@ -1,6 +1,4 @@
-# Spring Part 18: Profiles, @Value and @ConfigurationProperties
-
-The questions, from most to least asked: **@Value vs @ConfigurationProperties**, **profiles and how to activate them**, **@Profile**, **property precedence**, **several active profiles**, **validation**, **immutable config**, and **nested, list and map binding**.
+# Profiles, @Value and @ConfigurationProperties
 
 ## 1. The problem: config changes per environment
 
