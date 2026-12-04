@@ -35,6 +35,16 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** What the fake model answers: the JD's known skills, met when the resume names them, plus two planted mistakes. */
 function groqAnswer(content) {
+  // v2 scoring (score-lib.js): two scores from 1 to 100, taken as given.
+  if (content.includes('\nJOB LISTING:\n')) {
+    const job = content.split('\nJOB LISTING:\n')[1];
+    const ai = /\b(?:LLM|RAG)\b/i.test(job);
+    const java = /\bSpring Boot\b/i.test(job);
+    const matched = RATE_SKILLS.filter((k) => new RegExp(`\\b${esc(k)}\\b`, 'i').test(job)).slice(0, 6);
+    return ai ? { backend: 40, ai: 85, reason: 'Builds LLM features.', matched, missing: [] }
+      : java ? { backend: 85, ai: 20, reason: 'Java Spring Boot services.', matched, missing: [] }
+        : { backend: 25, ai: 15, reason: 'Another kind of work.', matched, missing: ['Java'] };
+  }
   if (content.includes('\nBACKEND SUMMARY\n')) {
     const jd = content.split('\nJOB DESCRIPTION\n')[1];
     const lines = jd.split('\n').map(line => line.replace(/^\[\d+\] /, ''));
@@ -299,7 +309,7 @@ export async function startMock({ key, cert }) {
     if (req.method === 'GET' && url.pathname === '/openai/v1/models') {
       state.groqModelChecks += 1;
       if (rejected) return reply(401, { error: { message: 'Invalid API Key', type: 'invalid_request_error', code: 'invalid_api_key' } });
-      return reply(200, { object: 'list', data: [{ id: 'openai/gpt-oss-20b' }, { id: 'openai/gpt-oss-120b' }] });
+      return reply(200, { object: 'list', data: [{ id: 'openai/gpt-oss-20b' }, { id: 'openai/gpt-oss-120b' }, { id: 'qwen/qwen3.8-27b' }] });
     }
     if (req.method !== 'POST' || url.pathname !== '/openai/v1/chat/completions') return reply(404, { error: { message: 'not found' } });
     let j = null;
@@ -386,6 +396,25 @@ export async function startMock({ key, cert }) {
       state.finderResetAt = Date.now();
       state.radarResets += 1;
       return reply(200, { ok: true, finder: true, deleted: 21, resetAt: state.finderResetAt });
+    }
+    // v2: the finder's database (api/_lib/naukri-jobs.mjs). Scored jobs are also listed as
+    // `openings` (openingId, profile, ai) so the scenarios read them the same way.
+    if (finder && j.pendingJobs === true) return state.radarMode === 'old' ? reply(400, { error: 'no-openings' }) : reply(200, { ok: true, finder: true, jobs: state.dbPending || [] });
+    if (finder && Array.isArray(j.jobs)) {
+      if (state.radarMode === 'old') return reply(400, { error: 'no-openings' });
+      const openings = j.jobs.filter((x) => x.status === 'scored').map((x) => ({
+        openingId: x.id, company: x.company, title: x.title, url: x.url, apply: x.apply, applyUrl: x.applyUrl, profile: x.score.list,
+        ai: { s: x.score.list === 'ai' ? x.score.ai : x.score.backend, ...x.score }, postedTime: x.postedTime,
+      }));
+      // Every upload is kept in dbPosts; radarPosts (what the scenarios count as "sent") only
+      // when it carries scored jobs, as the finder's old openings uploads did.
+      (state.dbPosts ||= []).push(j);
+      if (openings.length) {
+        state.radarPosts.push({ ...j, openings });
+        state.radarPostAuth.push(finderKey ? 'finder' : 'ingest');
+      }
+      for (const x of j.jobs) (state.db ||= new Map()).set(x.id, { ...(state.db.get(x.id) || {}), ...x });
+      return reply(200, { ok: true, finder: true, saved: j.jobs.length, scored: openings.length });
     }
     if (!Array.isArray(j.openings)) return reply(400, { error: 'no-openings' });
     state.radarPosts.push(j);

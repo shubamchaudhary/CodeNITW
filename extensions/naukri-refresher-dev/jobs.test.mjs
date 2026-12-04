@@ -55,9 +55,9 @@ const AI_JD = 'Key Responsibilities\nBuild agentic AI workflows with LangGraph a
   + 'Requirements\nPython, FastAPI, Docker. OpenAI and Azure OpenAI APIs. Prompt engineering.\nNice to have: fine-tuning, PyTorch.';
 const ML_JD = 'Requirements\nDeep learning with PyTorch and TensorFlow, computer vision, CNNs, model training at scale, MLOps with Kubeflow, Python, CUDA.';
 
-test("search URLs use Naukri's own page with its filters: last 3 days, 2 years", () => {
-  assert.equal(searchUrl('java spring boot developer'), 'https://www.naukri.com/java-spring-boot-developer-jobs?k=java%20spring%20boot%20developer&experience=2&jobAge=3');
-  assert.equal(searchUrl('llm engineer', 3), 'https://www.naukri.com/llm-engineer-jobs-3?k=llm%20engineer&experience=2&jobAge=3');
+test("search URLs use Naukri's own page with its filters: last 1 day, 2 years", () => {
+  assert.equal(searchUrl('java spring boot developer'), 'https://www.naukri.com/java-spring-boot-developer-jobs?k=java%20spring%20boot%20developer&experience=2&jobAge=1');
+  assert.equal(searchUrl('llm engineer', 3), 'https://www.naukri.com/llm-engineer-jobs-3?k=llm%20engineer&experience=2&jobAge=1');
   assert.ok(SEARCHES.some((s) => s.profile === 'ai') && SEARCHES.some((s) => s.profile === 'backend'), 'searches cover both lists');
   assert.equal(new Set(SEARCHES.map((s) => s.k)).size, SEARCHES.length, 'no search twice');
   assert.ok(SEARCHES.every((s) => !('pages' in s)), 'no page count: every page of every search is read');
@@ -332,7 +332,7 @@ test("the parser's order: JD match first, few-skills JDs after, then no-skills o
 });
 
 test('rules are the agreed ones', () => {
-  assert.equal(RULES.maxAgeH, 48, 'the last 48 hours ("2 days ago" is out)');
+  assert.equal(RULES.maxAgeH, 36, "Naukri's last-1-day filter decides; 36 h only guards a stale label");
   assert.equal(RULES.showHours, 7 * 24);
   assert.equal(RULES.showTop, 100, 'your site shows the top 100 per list, highest rating first');
   assert.equal(RULES.minPayL, 18);

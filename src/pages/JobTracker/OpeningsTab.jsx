@@ -7,7 +7,7 @@ import { GLASS, GLASS_TRACK, SEGMENT_ON, SEGMENT_OFF } from "../../components/gl
 import { normalizeUrl } from "./shared";
 // The low-pay employers the radar and the job finder leave out (IT services and consulting firms).
 import { lowPayMatch } from "../../../extensions/naukri-refresher/low-pay.js";
-import { FINDER_DAYS, finderPostedTime, withinFinderWeek } from "../../../extensions/naukri-refresher/finder-window.js";
+import { finderPostedTime } from "../../../extensions/naukri-refresher/finder-window.js";
 import { jobKeys, roleKey } from "./jobKeys";
 
 // Owner-only feed from the job radar (scripts/radar/run.mjs). The radar runs on
@@ -93,18 +93,11 @@ const PAY_CLS = {
   unknown: "bg-surface-hover text-fg-subtle  ",
 };
 
-// The finder uploads rated Backend and AI candidates. The tracker shows available recent jobs.
+// The finder's day lists (from its database), in cards: the first page of each channel.
 const NAUKRI_BATCH = 100;
 const SITE_BATCH = 60;
-// Highest JD match first. A JD that names only a few technologies says little about the fit, so
-// those come after the ones that name enough, and one naming none comes last; the rank (title,
-// experience, pay, company rating) breaks ties.
-const matchTier = (o) => (o.coverage == null ? 2 : o.fewSkills ? 1 : 0);
-const byMatch = (a, b) => matchTier(a) - matchTier(b) || (b.coverage || 0) - (a.coverage || 0) || (b.rank || 0) - (a.rank || 0);
-// Rated jobs first, highest rating first (ties by JD match); the ones not rated yet after them.
+// The LLM's score (1–100); 0 when there's none.
 const aiScore = (o) => (o.ai && o.ai.s >= 1 ? o.ai.s : 0);
-const preferredPay = (o) => o.pay?.verdict === "meets" || o.ai?.pay?.ok === "ok";
-const byRating = (a, b) => aiScore(b) - aiScore(a) || Number(preferredPay(b)) - Number(preferredPay(a)) || byMatch(a, b);
 // Older decisions and lower scores are available through Review other candidates.
 const MIN_SHOW = 70;
 const finderMatch = ({ ai }) => ai?.v >= 5 && ai.match === true && !ai.rej;
@@ -113,6 +106,7 @@ const lowRated = (o) => aiScore(o) > 0 && aiScore(o) < MIN_SHOW;
 const LEVEL_TEXT = { junior: "junior", mid: "mid-level", senior: "senior", lead: "lead" };
 const PAY_FROM = { posted: "the salary it shows", web: "a web lookup of the company's pay at about 2 years", model: "what the LLM knows of the company", guess: "the LLM's guess (not counted)" };
 function aiHint(ai) {
+  if (ai.v >= 6) return [`LLM score ${ai.s}/100 for this list (Backend ${ai.b}, AI ${ai.i})${ai.m ? `, ${ai.m}` : ""}.`, ai.why, ai.have?.length && "Has: " + ai.have.join(", "), ai.miss?.length && "Missing: " + ai.miss.join(", ")].filter(Boolean).join("\n");
   if (ai.v >= 5) return [ai.why, ai.supporting?.[1] && `Supporting stack ${ai.supporting[0]}/${ai.supporting[1]}`, ai.have?.length && "Covered: " + ai.have.join(", "), ai.miss?.length && "Missing: " + ai.miss.join(", ")].filter(Boolean).join("\n");
   if (ai.v >= 4) return `Groq rated this job ${ai.s}/100 against both profiles. ${ai.why || ""}`;
   const lines = [
@@ -258,6 +252,37 @@ async function loadRadar() {
   return { summary, finderSummary, finderRuns, openings };
 }
 
+// The Naukri job finder's day lists (api/_lib/naukri-jobs.mjs): every job its LLM scored that
+// day, short form, best first. One request, one Firestore read per day.
+const DAY_TOP = 200; // the day's top jobs per list
+async function loadNaukriDays() {
+  const user = getAuth().currentUser;
+  const token = user && (await user.getIdToken());
+  const res = await fetch(`/api/radar?naukri=days&n=3`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data.days || [];
+}
+const NOT_SHOWN = /not disclosed|^$/i;
+// A day entry → the shape the cards use.
+function fromDay(id, e, day) {
+  const salary = (e.s || "").trim();
+  return {
+    id: `nk:${id}`, openingId: id, finder: "naukri", source: "naukri", sources: ["naukri"], day,
+    company: e.c || "", title: e.t || "", location: e.l, url: e.u, apply: e.a, applyUrl: e.au,
+    minYoe: e.y0, maxYoe: e.y1, exp: e.y0 != null ? "fits" : "unknown",
+    pay: NOT_SHOWN.test(salary) ? { verdict: "unknown" } : { verdict: "shown", text: salary },
+    postedTime: e.p || e.f, firstSeen: e.f, rating: e.r, profile: e.L === "ai" ? "ai" : "backend",
+    ai: { v: 6, s: e.sc, b: e.b, i: e.i, why: e.why, have: e.m || [], miss: e.x || [], m: e.md },
+  };
+}
+// "Today" / "Yesterday" / "1 Dec" for a tracker day.
+function dayLabel(day, i) {
+  if (i === 0) return "Today";
+  if (i === 1) return "Yesterday";
+  return new Date(`${day}T12:00:00+05:30`).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
 // The last load, kept on this device so the tab opens instantly. Older than
 // CACHE_TTL it's still shown at once, and refreshed in the background (the
 // radar only uploads five times a day, so it's rarely far behind).
@@ -359,9 +384,11 @@ function AiExtra({ o }) {
             {p.lo === p.hi ? `≈${p.hi}` : `${p.lo}–${p.hi}`} LPA{p.from === "guess" ? "?" : ""}{p.from === "web" ? " est." : ""}{({ok: " · Preferred", close: " · Meets target", flex: " · Negotiable"})[p.ok]}
           </Tag>
         )}
-        <button onClick={toggle} className="text-[10px] font-semibold text-accent-fg hover:underline">
-          {open ? "Hide prompt and answer" : "Prompt and answer"}
-        </button>
+        {ai.v < 6 && (
+          <button onClick={toggle} className="text-[10px] font-semibold text-accent-fg hover:underline">
+            {open ? "Hide prompt and answer" : "Prompt and answer"}
+          </button>
+        )}
       </div>
       {open && (
         <div className="rounded border border-line bg-canvas p-2 text-[10px] max-h-96 overflow-auto">
@@ -406,7 +433,7 @@ function OpeningCard({ o, isNew, onSkip, onApply }) {
         </span>
         {o.ai && (
           <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${scoreCls(o.ai.s)}`} title={aiHint(o.ai)}>
-            AI {o.ai.s}
+            {o.ai.v >= 6 ? "Score" : "AI"} {o.ai.s}
           </span>
         )}
         {isNew && <Tag cls="bg-success-subtle text-success-fg ">NEW</Tag>}
@@ -511,7 +538,7 @@ function FinderCard({ o, n, onSkip, onApplied }) {
         <span className="shrink-0 text-[11px] font-bold text-fg-muted tabular-nums">#{n}</span>
         {o.ai ? (
           <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${scoreCls(o.ai.s)}`} title={aiHint(o.ai)}>
-            AI {o.ai.s}
+            {o.ai.v >= 6 ? "Score" : "AI"} {o.ai.s}
           </span>
         ) : (
           <span
@@ -556,8 +583,11 @@ function FinderCard({ o, n, onSkip, onApplied }) {
           {o.pay?.verdict === "unknown" ? "pay not shown" : o.pay?.text || PAY_LABEL.unknown}
           {["meets", "target", "negotiable"].includes(o.pay?.verdict) && " · " + ({meets: "Preferred", target: "Meets target", negotiable: "Negotiable"})[o.pay.verdict]}
         </Tag>
-        {o.ai?.v >= 5 && o.ai.m?.[1] > 0 && <Tag cls={finderMatch(o) ? "bg-success-subtle text-success-fg" : "bg-surface-hover text-fg"} title={aiHint(o.ai)}>
+        {o.ai?.v === 5 && o.ai.m?.[1] > 0 && <Tag cls={finderMatch(o) ? "bg-success-subtle text-success-fg" : "bg-surface-hover text-fg"} title={aiHint(o.ai)}>
           Required stack {o.ai.m[0]}/{o.ai.m[1]} · {o.ai.fit}%
+        </Tag>}
+        {o.ai?.v >= 6 && <Tag cls="bg-surface-hover text-fg" title="The LLM's two scores: the job goes to the list it scores higher on">
+          Backend {o.ai.b} · AI {o.ai.i}
         </Tag>}
         {o.ai?.v >= 4 ? null : <Tag
           cls={o.coverage >= 80 ? "bg-success-subtle text-success-fg  " : "bg-surface-hover text-fg  "}
@@ -586,7 +616,7 @@ function FinderCard({ o, n, onSkip, onApplied }) {
               ½ {r}
             </Tag>
           ))}
-          {(o.ai.miss || []).slice(0, 3).map((r) => (
+          {(o.ai.miss || []).slice(0, o.ai.v >= 6 ? 4 : 3).map((r) => (
             <Tag key={`m${r}`} cls="bg-danger-subtle text-danger-fg  " title="A must-have your resume doesn't show">
               ✗ {r}
             </Tag>
@@ -678,6 +708,9 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   const [profileChoice, setProfileChoice] = useState(null);
   const [applyTab, setApplyTab] = useState(null); // ⭐ Naukri: "naukri" | "company" once you pick one; until then whichever list has jobs
   const [extraFinderCards, setExtraFinderCards] = useState(0);
+  const [naukriDays, setNaukriDays] = useState(null); // the finder's day lists, newest first
+  const [naukriError, setNaukriError] = useState(null);
+  const [dayPick, setDayPick] = useState(null); // a tracker day picked here; else the newest with jobs
   const [savedProfile] = useState(readProfile);
   const extScope = finderExt?.present && (finderExt.scope === "backend" || finderExt.scope === "ai") ? finderExt.scope : null;
   const profileTab = profileChoice || extScope || savedProfile || "backend";
@@ -709,6 +742,21 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
     };
   }, [reloads, cached]);
 
+  // The finder's day lists: on open and with every Refresh.
+  useEffect(() => {
+    let alive = true;
+    loadNaukriDays()
+      .then((d) => {
+        if (!alive) return;
+        setNaukriDays(d);
+        setNaukriError(null);
+      })
+      .catch((e) => alive && setNaukriError(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [reloads]);
+
   // A filter change starts again from the first page.
   useEffect(() => setPage(0), [exp, pay, source, newOnly, listedOnly, query, sort, showLow]);
 
@@ -730,11 +778,13 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
     return () => clearInterval(tick);
   }, []);
   const naukri = useMemo(() => {
-    const now = Date.now();
-    const list = openings.filter(o => o.finder === "naukri" && withinFinderWeek(o, now) && (o.ai?.v >= 4 || !lowPayMatch(o.company)));
-    return { list, ids: new Set(list.map((o) => o.id)), keys: new Set(list.flatMap(jobKeys)) };
+    const days = (naukriDays || []).map((d) => ({ day: d.day, jobs: Object.entries(d.jobs || {}).map(([id, e]) => fromDay(id, e, d.day)), runs: d.runs || {} }));
+    const all = days.flatMap((d) => d.jobs);
+    const day = days.find((d) => d.day === dayPick) || days.find((d) => d.jobs.length) || days[0] || { day: null, jobs: [], runs: {} };
+    // Every loaded day's jobs stay out of 📡 All openings, whichever day is shown here.
+    return { days, day: day.day, runs: day.runs, list: day.jobs, ids: new Set(all.map((o) => o.id)), keys: new Set(all.flatMap(jobKeys)) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openings, windowNow]);
+  }, [naukriDays, dayPick, windowNow]);
   const taken = (o) => queuedUrls.has(urlOf(o)) || (!!takenRoles && takenRoles.has(roleKey(o.company, o.title)));
 
   const shown = useMemo(() => {
@@ -777,7 +827,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
       // best-rated copy. Skip or take any copy and the job is skipped or taken.
       const groups = [];
       const groupOf = new Map();
-      for (const o of naukri.list.filter((x) => (x.profile || "backend") === p.id).sort((a, b) => Number(finderMatch(b)) - Number(finderMatch(a)) || byRating(a, b))) {
+      for (const o of naukri.list.filter((x) => (x.profile || "backend") === p.id).sort((a, b) => aiScore(b) - aiScore(a) || (b.postedTime || 0) - (a.postedTime || 0))) {
         const keys = jobKeys(o);
         let g = keys.map((k) => groupOf.get(k)).find(Boolean);
         if (!g) {
@@ -788,14 +838,18 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
         if (hidden[o.id] || dismissedUrls.has(urlOf(o))) g.skipped = true;
         if (taken(o)) g.taken = true;
       }
+      // The day's rank on this list (1 = best score), fixed whatever you skip or apply to: the top
+      // DAY_TOP are the list; the rest are under "Review the rest".
+      groups.forEach((g, i) => { g.best = { ...g.best, dayRank: i + 1 }; });
+      const inTop = (o) => o.dayRank <= DAY_TOP;
       // Each account has a list for each application channel.
       const live = groups.filter((g) => !g.skipped);
       const part = (company) => {
         const mine = live.filter((g) => (g.best.apply === "company") === company);
         const open = mine.filter((g) => !g.taken).map((g) => g.best);
-        const matches = open.filter(finderMatch);
+        const matches = open.filter(inTop);
         const review = open.length - matches.length;
-        const left = reviewFinder ? open.filter((o) => !finderMatch(o)) : matches;
+        const left = reviewFinder ? open.filter((o) => !inTop(o)) : matches;
         return { found: mine.length, done: mine.length - open.length, rated: left.filter((o) => aiScore(o) > 0).length, review, list: left };
       };
       const naukriPart = part(false);
@@ -933,9 +987,9 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
       <Chip
         on={mode === "naukri"}
         onClick={() => setMode("naukri")}
-        title={`Available finder openings posted in the last ${FINDER_DAYS} days, highest rating first`}
+        title={`The Naukri job finder's top ${DAY_TOP} jobs of the day per list, by LLM score`}
       >
-        ⭐ Naukri, last {FINDER_DAYS} days ({PROFILES.reduce((n, p) => n + finder[p.id].naukri.list.length + finder[p.id].company.list.length, 0)})
+        ⭐ Naukri, today&apos;s top ({PROFILES.reduce((n, p) => n + finder[p.id].naukri.list.length + finder[p.id].company.list.length, 0)})
       </Chip>
       <Chip on={mode === "all"} onClick={() => setMode("all")} title="Every opening the radar keeps (15 days)">
         📡 All openings ({shown.length})
@@ -944,7 +998,6 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   );
 
   if (mode === "naukri") {
-    const fs = radar.finderSummary;
     const lists = finder[profileTab] || finder.backend;
     const reviewCount = PROFILES.reduce((n, p) => n + finder[p.id].naukri.review + finder[p.id].company.review, 0);
     const toggleReview = () => {
@@ -961,16 +1014,13 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
     const onSite = tabKey === "company";
     const batchSize = onSite ? SITE_BATCH : NAUKRI_BATCH;
     const visible = cur.list.slice(0, batchSize + extraFinderCards);
-    // When each browser's finder last sent: one per list it searches for (two browsers, two accounts).
-    const runs = radar.finderRuns || {};
-    const sent = ["backend", "ai", "both"]
-      .filter((k) => runs[k]?.receivedAt)
-      .map((k) => `${k === "both" ? "both lists" : `${profileLabel(k)} searches`} ${sentAt(runs[k].receivedAt)}${runs[k].browser ? ` (${runs[k].browser})` : ""}`);
-    const sentLine = sent.length
-      ? ` · sent: ${sent.join(", ")}`
-      : fs?.receivedAt
-        ? ` · job finder last sent ${sentAt(fs.receivedAt)}`
-        : " · the job finder hasn't sent anything yet";
+    // When each browser's finder last sent to the database on this day.
+    const runs = Object.entries(naukri.runs || {}).filter(([, r]) => r?.receivedAt);
+    const sentLine = runs.length
+      ? ` · sent: ${runs.map(([k, r]) => `${k.replace(/-(both|backend|ai)$/, (_, sc) => ` (${SCOPE_TEXT[sc] || sc})`)} ${sentAt(r.receivedAt)}`).join(", ")}`
+      : naukriError
+        ? ` · couldn't load the finder's lists (${naukriError})`
+        : " · the job finder hasn't sent anything for this day yet";
     // The job finder in this browser (finderBridge.js), when there is one.
     let extLine = null;
     if (finderExt?.present) {
@@ -982,7 +1032,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
       <div>
         {modeSwitch}
         <div className="mb-3">
-          <h2 className="text-lg font-semibold text-brand-fg">⭐ Naukri, last {FINDER_DAYS} days</h2>
+          <h2 className="text-lg font-semibold text-brand-fg">⭐ Naukri, top {DAY_TOP} of the day per list</h2>
           <div className="text-xs text-fg-subtle">
             {loading ? "Refreshing…" : error ? `Refresh failed (${error})` : loadedAt ? `Loaded ${minutesAgo(loadedAt)}` : ""}
             {!loading && (
@@ -993,9 +1043,9 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
             {sentLine}
           </div>
           <div className="text-xs text-fg-subtle">
-            The finder checks posting date and experience, then sends each eligible job description to Groq with both profile summaries.
-            Matches require primary Java backend or GenAI application work. Your résumé must cover at least 80% of the required stack, including at least 80% of the supporting technologies. Groq&apos;s score ranks those matches. Review other candidates shows weaker fits, disputed decisions and earlier ratings.
-            The extension report includes unrelated jobs and listings still waiting for a job description or score.
+            The finder reads every Naukri listing posted in the last day, drops only those asking 2.5+ years (or under 2), a posted salary under 18 LPA, or an excluded company,
+            and sends every other job description to Groq with both profile summaries. The LLM scores it 1–100 for Backend and for AI; the job goes to the list it scores higher on.
+            Every job is stored in the database the moment its description is read; each day&apos;s scored jobs are ranked here, best first.
 
           </div>
           {extLine && (
@@ -1004,6 +1054,15 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
         </div>
 
         <div className="flex flex-wrap items-center gap-2 mb-3">
+          {naukri.days.length > 0 && (
+            <div className={`${GLASS_TRACK} rounded-lg p-1 inline-flex gap-1`}>
+              {naukri.days.map((d, i) => (
+                <Chip key={d.day} on={naukri.day === d.day} onClick={() => { setDayPick(d.day); setExtraFinderCards(0); }} title={`Jobs first seen on ${d.day} (the tracker day starts at 4 am IST)`}>
+                  {dayLabel(d.day, i)} · {d.jobs.length}
+                </Chip>
+              ))}
+            </div>
+          )}
           <div className={`${GLASS_TRACK} rounded-lg p-1 inline-flex gap-1`}>
             {PROFILES.map((p) => (
               <Chip key={p.id} on={profileTab === p.id} onClick={() => setProfileTab(p.id)} title={p.hint}>
@@ -1028,7 +1087,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
           </span>
           {(reviewCount > 0 || reviewFinder) && (
             <button onClick={toggleReview} className="text-xs font-semibold text-accent-fg hover:underline">
-              {reviewFinder ? "Back to matches" : "Review other candidates (" + reviewCount + ")"}
+              {reviewFinder ? `Back to the top ${DAY_TOP}` : `Review the rest (${reviewCount})`}
             </button>
           )}
           {hiddenCount > 0 && (
@@ -1057,12 +1116,12 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
         {cur.list.length === 0 ? (
           <div className={`${GLASS} rounded-lg p-8 text-center text-sm text-fg-subtle `}>
             {cur.found
-              ? (reviewFinder ? "No other candidates to review on this list." : "No available jobs on this list meet the current match criteria yet.")
+              ? (reviewFinder ? `Nothing past the top ${DAY_TOP} on this list.` : "You've taken or skipped every job in this list's top for the day.")
               : lists.found
                 ? onSite
                   ? "No company-site jobs on this list right now: they're all applied on Naukri."
                   : "No Naukri-apply jobs on this list right now: they're all applied on the company's site."
-              : `No available openings for this profile from the past ${FINDER_DAYS} days. The finder checks new listings from the last 48 hours and uploads results as they are scored.`}
+              : "No scored jobs on this list for this day yet. The finder stores each job as it reads it and adds it here once Groq has scored it."}
           </div>
         ) : (
           <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -1075,7 +1134,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
                   animate={{ opacity: 1, scale: 1, transition: { duration: 0.2 } }}
                   exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.15 } }}
                 >
-                  <FinderCard o={o} n={i + 1} onSkip={() => skip(o)} onApplied={() => markApplied(o)} />
+                  <FinderCard o={o} n={o.dayRank || i + 1} onSkip={() => skip(o)} onApplied={() => markApplied(o)} />
                 </motion.div>
               ))}
             </AnimatePresence>

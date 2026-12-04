@@ -5,6 +5,7 @@ import { adminConfigured, db, verifiedUser } from "./_lib/admin.mjs";
 import { OWNER_EMAIL } from "./_lib/visits.mjs";
 import { payKey, confidentPay, payRecord, payFresh } from "../extensions/naukri-refresher/pay-lib.js";
 import { FINDER_DAYS, withinFinderWeek } from "../extensions/naukri-refresher/finder-window.js";
+import { upsertJobs, pendingJobs, readDays, pruneJobs, trackerDay, isDay } from "./_lib/naukri-jobs.mjs";
 
 // The job radar's openings — Firestore is their permanent record.
 // (The radar itself, scripts/radar/run.mjs, runs on the owner's PC — never in
@@ -41,6 +42,12 @@ import { FINDER_DAYS, withinFinderWeek } from "../extensions/naukri-refresher/fi
 //         and says why for the rest. The finder and the radar look here first, then on the internet,
 //         and save only what they are sure of.
 //
+//         The Naukri job finder's database (v2, api/_lib/naukri-jobs.mjs), same tokens:
+//         { finder: "naukri", jobs: [...], summary } stores each job (pending once its JD is read,
+//         scored once the LLM scored it) in naukriJobs, and the scored ones in their day's
+//         naukriDays document; { finder: "naukri", pendingJobs: true } answers the stored jobs
+//         still waiting for a score (with their JD), so a browser that lost its queue carries on.
+//
 //   DELETE Authorization: Bearer <RADAR_INGEST_TOKEN>
 //         Deletes openings that opened more than KEEP_DAYS days ago, and run
 //         logs as old. ?days=N for another age (at least 1).
@@ -51,6 +58,8 @@ import { FINDER_DAYS, withinFinderWeek } from "../extensions/naukri-refresher/fi
 //         → { openings, nextCursor, total (first page only), summary (latest run),
 //             finderSummary (the job finder's latest run), finderRuns (its latest per list) }
 //         Newest opening first.
+//         ?naukri=days (&n=1-7) → { days: [naukriDays docs, newest first] } (one read per day);
+//         ?naukri=YYYY-MM-DD → that one day.
 //         ?all=1 → every opening in one response, from the snapshot below
 //         (one Firestore read instead of a query per page); falls back to the
 //         first page, with its nextCursor, if there's no snapshot.
@@ -558,6 +567,21 @@ export async function POST(request) {
     await writeSnapshot(now);
     return json({ ok: true, finder: true, deleted: mine.size, resetAt: now });
   }
+  // The finder's database: every job it admits, pending then scored (api/_lib/naukri-jobs.mjs).
+  if (finder && Array.isArray(body.jobs)) {
+    const now = Date.now();
+    const r = await upsertJobs(db(), body.jobs, { summary: body.summary && typeof body.summary === "object" ? body.summary : null, now });
+    // Once a day the first upload prunes docs past the keep window.
+    const cache = db().collection("appCache").doc("radar");
+    const doc = await cache.get();
+    let pruned = 0;
+    if ((doc.exists && doc.get("naukriPrunedDay")) !== trackerDay(now)) {
+      await cache.set({ naukriPrunedDay: trackerDay(now) }, { merge: true });
+      pruned = await pruneJobs(db(), now).catch((e) => { console.error("radar: naukri prune failed", e); return 0; });
+    }
+    return json({ ok: true, finder: true, ...r, pruned });
+  }
+  if (finder && body.pendingJobs === true) return compressed(request, { ok: true, finder: true, jobs: await pendingJobs(db(), { limit: 300 }) });
   // The company pay database: read and write, by the finder's token or the radar's.
   if (body?.pay === "get" || body?.pay === "put") return json(await payAction(body));
   if (!Array.isArray(body?.openings)) return json({ error: "no-openings" }, 400);
@@ -702,6 +726,14 @@ export async function GET(request) {
 
   const params = new URL(request.url).searchParams;
   const activeCut = Date.now() - ACTIVE_DAYS * DAY;
+
+  // The Naukri job finder's day lists (api/_lib/naukri-jobs.mjs): one read per day.
+  const naukri = params.get("naukri");
+  if (naukri) {
+    if (naukri !== "days" && !isDay(naukri)) return json({ error: "bad-day" }, 400);
+    const days = await readDays(db(), { n: Number(params.get("n")) || 3, day: naukri === "days" ? null : naukri });
+    return compressed(request, { days });
+  }
 
   // One opening's rating prompt and the model's answer.
   const debugId = params.get("debug");

@@ -10,6 +10,8 @@ import {
   trackerDay, nextFinderRun, finderEligibility, finderOpening, mySkills, normalizeJob, htmlToText, finderSalary,
 } from './jobs-lib.js';
 import { RATE, keyHint, profileSummary } from './rate-lib.js';
+import { SCORE_MODELS, KNOWN_MODELS } from './score-lib.js';
+import { lowPayList } from './low-pay.js';
 import { auditLoad, auditNote, auditDoc, auditSave, auditClear, auditEntries, auditDocOf } from './audit.js';
 import { loadResumes, hasGroqAccess, checkKeys, loadQueue, pruneQueue, saveQueue, startRater } from './rate.js';
 import { JOB_PROFILE } from './job-profile.js';
@@ -43,6 +45,10 @@ function cleanSettings(s = {}) {
     // and how many Groq calls this browser may make a day.
     groqKeys: [...new Set(splitKeys(s.groqKeys).filter((k) => KEY_SHAPE.test(k)))].slice(0, RATE.maxKeys),
     rateModel: MODEL_SHAPE.test(model) ? model : RATE.model,
+    // The models the scores are spread over: each has its own Groq quota on every key.
+    rateModels: Array.isArray(s.rateModels) && s.rateModels.some((m) => KNOWN_MODELS.includes(m))
+      ? [...new Set(s.rateModels.filter((m) => KNOWN_MODELS.includes(m)))]
+      : [...SCORE_MODELS],
     rateCalls: RATE.callsChoices.includes(Number(s.rateCalls)) ? Number(s.rateCalls) : RATE.callsPerDay,
     // Companies left out on the card; null means the default list (LOW_PAY_COMPANIES).
     lowPay: Array.isArray(s.lowPay)
@@ -89,7 +95,7 @@ function rememberOnSite(st) {
   return onSite;
 }
 const MEMO_DAYS = 3;
-const FLUSH_MS = 5 * MIN; // a long run sends what it kept every few minutes
+const FLUSH_MS = 2 * MIN; // a long run sends what it read and scored to the database every few minutes
 /** The day's AI rating tally (in st.daily, so a new day starts it again). */
 function rateCounts(daily) {
   if (!daily.rate) daily.rate = { calls: 0, rated: { backend: 0, ai: 0 }, tokens: { input: 0, cached: 0, output: 0 }, fails: 0, last: null, keys: {} };
@@ -126,7 +132,7 @@ function rollDay(st, now) {
       m?.keep && m.o ? withinFinderWeek(m.o, now) : m?.t > cut)),
     rated: fresh(st.rated),
     onSite: Object.fromEntries(Object.entries(st.onSite).filter(([, m]) => m?.t >= now - FINDER_DAYS * DAY)),
-    pending: st.pending.filter(o => withinFinderWeek(o, now)),
+    pending: st.pending.filter((o) => o && o.id && now - (o.postedTime || now) < 3 * DAY),
     daily: { runs: 0, pages: 0, jds: 0, read: 0, kept: { backend: 0, ai: 0 }, uploaded: 0 },
   };
 }
@@ -182,31 +188,71 @@ function auditOf(v, jd, why) {
 /** Use the same model decision for the report, the profile and the tracker. */
 const onRatedFor = (st, rating, run) => (item, ai, dbg, localTrace) => {
   const id = item.id;
-  const profile = ai.profile;
-  const keep = profile !== 'neither' && !ai.rej;
+  const profile = ai.list;
   auditNote(id, { title: item.job.title, company: item.job.company, url: item.o.url, stage: 'jd',
     ...(item.o.postedTime && { postedTime: item.o.postedTime }),
-    pending: false, k: Number(keep), list: keep ? profile : null, ai: ai.s, rel: ai.rel, aiWhy: ai.why,
-    match: ai.match, have: ai.m?.[0] ?? null, total: ai.m?.[1] ?? null, supporting: ai.supporting ?? null, score: ai.fit ?? null,
-    w: keep ? '' : ai.why, rank: ai.s, pay: ai.pay.from ? ai.pay : null });
+    pending: false, k: 1, list: profile, ai: ai.score, rel: null, aiWhy: ai.reason, backend: ai.backend, aiScore: ai.ai,
+    match: null, have: null, total: null, supporting: null, score: null, w: '', rank: ai.score, model: ai.m });
   auditDoc(id, { jd: item.text, dbg: { ...dbg, ...localTrace, exact: true } });
   const t = Date.now();
   st.rated[id] = { t, h: rating.hash.finder, ai, apply: item.o.apply, applyUrl: item.o.applyUrl };
-  st.seen[id] = { t, k: Number(keep), p: profile };
+  st.seen[id] = { t, k: 1, p: profile };
   run.rated = (run.rated || 0) + 1;
-  if (!keep) {
-    st.memo[id] = { t, keep: false, why: ai.why };
-    st.reasons[ai.why] = (st.reasons[ai.why] || 0) + 1;
-    unlist(st, id);
-    return;
-  }
-  const o = { ...item.o, profile, ai, rank: ai.s, matchScore: ai.s };
-  st.memo[id] = { t, keep: true, profile, o };
+  st.memo[id] = { t, keep: true, profile };
   st.daily.kept[profile] = (st.daily.kept[profile] || 0) + 1;
   run.kept = (run.kept || 0) + 1;
-  st.pending = st.pending.filter(p => p.openingId !== id);
-  st.pending.push({ ...o, dbg });
+  toDb(st, dbJob(item, 'scored', ai));
 };
+
+/** A job as the site's database stores it (api/_lib/naukri-jobs.mjs). The JD goes with it every time. */
+function dbJob(item, status, ai = null) {
+  const o = item.o || {};
+  const j = item.job || {};
+  return {
+    id: item.id, title: o.title || j.title, company: o.company || j.company, location: o.location, url: o.url,
+    apply: o.apply, applyUrl: o.applyUrl, exp: j.exp, minYoe: o.minYoe, maxYoe: o.maxYoe, salary: j.salary,
+    payLo: j.pay?.lo, payHi: j.pay?.hi, postedTime: o.postedTime || item.post, rating: o.rating,
+    tags: item.skills, jd: String(item.text || '').slice(0, 12_000), status,
+    ...(ai && { score: { backend: ai.backend, ai: ai.ai, list: ai.list, reason: ai.reason, matched: ai.matched, missing: ai.missing, model: ai.m, t: ai.t } }),
+  };
+}
+
+/** Queue a job for the database: the latest state of each job wins (scored replaces pending). */
+function toDb(st, rec) {
+  st.pending = st.pending.filter((p) => p.id !== rec.id);
+  st.pending.push(rec);
+}
+
+/** A stored job (the database's pending list) → a rating queue item. */
+function itemFromDb(d) {
+  const o = {
+    openingId: d.id, title: d.title, company: d.company, location: d.location, url: d.url, apply: d.apply, applyUrl: d.applyUrl,
+    postedTime: d.postedTime || d.firstSeen, minYoe: d.minYoe, maxYoe: d.maxYoe, rating: d.rating, finder: 'naukri', source: 'naukri',
+  };
+  return {
+    joint: true, id: d.id, t: d.firstSeen || Date.now(), post: o.postedTime, o, text: d.jd || '', skills: d.tags || [],
+    job: { title: d.title, company: d.company, exp: d.exp, salary: d.salary, pay: d.payHi ? { lo: d.payLo, hi: d.payHi } : null },
+  };
+}
+
+/** Jobs the database has without a score join the queue (once a run). */
+async function recoverFromDb(st, settings, rq, rating) {
+  if (!settings.token) return 0;
+  const { status, j } = await sitePost(settings.token, { pendingJobs: true });
+  if (status !== 200 || !Array.isArray(j?.jobs)) return 0;
+  const have = new Set(rq.map((it) => it.id));
+  let n = 0;
+  for (const d of j.jobs) {
+    if (!d?.id || !d.jd || have.has(d.id)) continue;
+    const cached = st.rated[d.id];
+    if (cached && cached.h === rating.hash?.finder) continue;
+    rq.push(itemFromDb(d));
+    have.add(d.id);
+    n += 1;
+  }
+  st.recoveredFromDb = { t: Date.now(), n };
+  return n;
+}
 
 const onRatingError = (item, p, o, reason) => {
   auditNote(item.id, { title: item.job.title, company: item.job.company, url: item.o.url, stage: 'jd', pending: true, w: reason });
@@ -551,7 +597,8 @@ async function siteReset(token) {
  * last 3 days stay (same job, same resume, same rating), and so do the day's run log and caps.
  */
 function freshStart(st, resetAt, { ratings = false } = {}) {
-  Object.assign(st, { seen: {}, memo: {}, queue: [], sweep: null, onSite: {}, unsend: [], pending: [], reasons: {}, unknown: {}, rateQueued: 0, rateRetryAt: null });
+  // st.pending (jobs on their way to the database) is kept: what was read is never lost.
+  Object.assign(st, { seen: {}, memo: {}, queue: [], sweep: null, onSite: {}, unsend: [], reasons: {}, unknown: {}, rateQueued: 0, rateRetryAt: null });
   if (ratings) st.rated = {}; // "Start fresh": rated again too (company pay lookups are kept)
   st.resetSeen = resetAt;
   st.startedOver = Date.now();
@@ -581,15 +628,16 @@ async function siteCheck(token) {
   }
 }
 
-async function upload(token, openings, summary, remove = []) {
+async function upload(token, jobs, summary) {
   try {
     const res = await fetch(RADAR_API_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ finder: 'naukri', summary, openings, remove }),
+      body: JSON.stringify({ finder: 'naukri', summary, jobs }),
     });
     const j = await res.json().catch(() => null);
-    if (res.ok && j && j.finder === true) return { ok: true, created: j.created || 0, updated: j.updated || 0 };
+    if (res.ok && j && j.finder === true && j.ok === true) return { ok: true, saved: j.saved || 0, scored: j.scored || 0 };
+    if (res.ok || res.status === 400) return { ok: false, short: "your site doesn't store finder jobs yet (deploy the site changes)" };
     if (res.status === 401) return { ok: false, short: 'site token rejected' };
     return { ok: false, transient: res.status >= 500 || res.status === 429, short: `site HTTP ${res.status}` };
   } catch (e) {
@@ -603,23 +651,20 @@ async function upload(token, openings, summary, remove = []) {
  * → { ok } or upload()'s failure.
  */
 async function sendPending(st, token, summary, onSent) {
-  st.pending = st.pending.filter(o => withinFinderWeek(o, Date.now()));
-  while (st.pending.length || st.unsend.length) {
+  st.pending = st.pending.filter((o) => o && o.id && (!o.status || o.status === 'pending' || o.status === 'scored'));
+  st.unsend = [];
+  while (st.pending.length) {
     const batch = st.pending.slice(0, FINDER_LIMITS.uploadMax);
-    const gone = st.unsend.slice(0, FINDER_LIMITS.uploadMax);
-    const u = await upload(token, batch, summary, gone);
+    const u = await upload(token, batch, summary);
     if (!u.ok) return u;
     const sent = new Set(batch);
     st.pending = st.pending.filter((o) => !sent.has(o));
-    st.unsend = st.unsend.slice(gone.length);
     const t = Date.now();
     for (const o of batch) {
-      const m = st.memo[o.openingId];
-      if (m && m.keep) m.sent = t;
-      st.onSite[o.openingId] = { t, company: o.company };
-      auditNote(o.openingId, { sent: 1, sentAt: t, postedTime: o.postedTime });
+      if (o.status === 'scored') st.onSite[o.id] = { t, company: o.company };
+      auditNote(o.id, { sent: o.status === 'scored' ? 1 : 0, sentAt: t, ...(o.postedTime && { postedTime: o.postedTime }) });
     }
-    onSent(batch.length);
+    onSent(batch.filter((o) => o.status === 'scored').length);
   }
   return { ok: true };
 }
@@ -694,6 +739,7 @@ async function findJobs(trigger) {
   // Test knob (the end-to-end tests only): shorter pauses and fewer searches.
   const dev = (await ext.storage.local.get('jobsDev')).jobsDev || {};
   const mine = searchesFor(settings.scope); // this browser's searches: both lists, or its account's
+  const lowPay = settings.lowPay ? lowPayList(settings.lowPay) : undefined; // excluded companies (yours, or the default list)
   const searches = Array.isArray(dev.searches) ? mine.filter((s) => dev.searches.includes(s.k)) : mine;
   const pause = () => sleep(Array.isArray(dev.pause) ? rand(dev.pause[0], dev.pause[1]) : rand(FINDER_LIMITS.pauseMin, FINDER_LIMITS.pauseMax));
   const run = { t: started, trigger, scope: settings.scope, pages: 0, jds: 0, read: 0, kept: 0, fresh: 0, uploaded: 0, rated: 0, outcome: 'ok', note: '' };
@@ -742,7 +788,7 @@ async function findJobs(trigger) {
   const awaitingRating = new Set(rq.map(item => item.id));
   const reject = (id, card, why, detail = null) => {
     // Age is an admission rule. Rediscovering an older card must preserve its verdict or queued JD.
-    if (why === 'posted over 48 hours ago' && (st.memo[id]?.keep || st.onSite[id] || awaitingRating.has(id))) return;
+    if (why === 'posted over a day ago' && (st.memo[id]?.keep || st.onSite[id] || awaitingRating.has(id))) return;
     auditNote(id, { ...auditOf(card, detail, why), pending: false, ai: null, list: null, sent: 0 });
     st.seen[id] = { t: Date.now(), k: 0, w: why };
     st.memo[id] = { t: Date.now(), keep: false, why };
@@ -779,9 +825,11 @@ async function findJobs(trigger) {
       }
       const o = finderOpening(card, r, now);
       const { salary, pay } = finderSalary(card.job);
-      rq.push({ joint: true, id, t: now, post: card.post, o, text,
+      const item = { joint: true, id, t: now, post: card.post, o, text,
         skills: (skills.length ? skills : card.job.tags).slice(0, 24),
-        job: { title: o.title, company: o.company, exp: card.job.expText, salary, pay } });
+        job: { title: o.title, company: o.company, exp: card.job.expText, salary, pay } };
+      rq.push(item);
+      toDb(st, dbJob(item, 'pending'));
       awaitingRating.add(id);
       auditNote(id, { ...auditOf(card, r, 'waiting for Groq'), pending: true, ai: null, list: null, sent: 0 });
       auditDoc(id, { jd: text, dbg: null });
@@ -803,7 +851,7 @@ async function findJobs(trigger) {
     const summary = {
       ranAt: new Date(started).toISOString(), seconds: Math.round((Date.now() - started) / 1000), trigger,
       pages: run.pages, jds: run.jds, read: run.read, kept: run.kept, rated: run.rated, day: st.day, scope: settings.scope, browser: browserName(),
-      keptToday: st.daily.kept, rating: rating.on ? settings.rateModel : null, version: ext.runtime.getManifest().version,
+      keptToday: st.daily.kept, rating: rating.on ? settings.rateModels.join(' + ') : null, version: ext.runtime.getManifest().version,
     };
     const u = await sendPending(st, settings.token, summary, (n) => {
       run.uploaded += n;
@@ -859,15 +907,18 @@ async function findJobs(trigger) {
       awaitingRating.clear();
       await auditClear();
       rq.length = 0;
-      run.note = 'started over: reading every listing of the last 48 hours again';
+      run.note = 'started over: reading every listing of the last day again';
       await persistQueue(st, rq, rating);
     }
-    await recoverFinderWeek(st, site, Date.now());
+    // Jobs the database holds without a score (this browser lost its queue, or the other browser
+    // read them): they join the queue, so nothing read is ever lost.
+    await recoverFromDb(st, settings, rq, rating);
+    for (const it of rq) awaitingRating.add(it.id);
 
     // The rating runs alongside the sweep (it only talks to api.groq.com, never to Naukri).
     if (rating.on) {
       rater = startRater(rq, {
-        keys: settings.groqKeys, model: settings.rateModel, resumes: rating.resumes, callsPerDay: settings.rateCalls,
+        keys: settings.groqKeys, model: settings.rateModel, models: settings.rateModels, resumes: rating.resumes, callsPerDay: settings.rateCalls,
         counts: rateCounts(st.daily), onRated: onRatedFor(st, rating, run), onRatingError, ...raterKnobs(dev),
       });
     }
@@ -933,21 +984,13 @@ async function findJobs(trigger) {
             fresh += 1;
             run.read += 1;
             st.daily.read = (st.daily.read || 0) + 1;
-            const c = finderEligibility(raw, now);
+            const c = finderEligibility(raw, now, { lowPay });
             if (!c.keep) { reject(id, c, c.why); continue; }
             if (awaitingRating.has(id)) { st.seen[id] = { t: now, k: 2 }; continue; }
             const cached = st.rated[id];
-            if (cached && cached.h === rating.hash?.finder) {
-              const ai = cached.ai;
-              const keep = ai.profile !== 'neither' && !ai.rej;
-              st.seen[id] = { t: now, k: Number(keep), p: ai.profile };
-              if (keep) {
-                const o = { ...finderOpening(c, cached, now), profile: ai.profile, ai, rank: ai.s, matchScore: ai.s };
-                st.memo[id] = { t: now, keep, profile: ai.profile, o };
-                if (!st.onSite[id]) st.pending.push(o);
-                st.daily.kept[ai.profile]++;
-                run.kept++;
-              }
+            if (cached && cached.h === rating.hash?.finder && cached.ai?.list) {
+              // Scored already (the same job, the same resumes): it's in the database; nothing to do.
+              st.seen[id] = { t: now, k: 1, p: cached.ai.list };
               continue;
             }
             st.seen[id] = { t: now, k: 2 };
@@ -1061,8 +1104,9 @@ async function rateOnly() {
   const rq = pruneQueue(await loadQueue(), { now: t0, rated: st.rated, hash: rating.hash });
   liveQueue = rq;
   const run = { rated: 0 };
+  await recoverFromDb(st, settings, rq, rating);
   const rater = startRater(rq, {
-    keys: settings.groqKeys, model: settings.rateModel, resumes: rating.resumes, callsPerDay: settings.rateCalls,
+    keys: settings.groqKeys, model: settings.rateModel, models: settings.rateModels, resumes: rating.resumes, callsPerDay: settings.rateCalls,
     counts: rateCounts(st.daily), onRated: onRatedFor(st, rating, run), onRatingError, ...raterKnobs(dev),
   });
   let saving = null;
@@ -1084,7 +1128,7 @@ async function rateOnly() {
       const summary = {
         ranAt: new Date(t0).toISOString(), seconds: Math.round((Date.now() - t0) / 1000), trigger: 'rate', pages: 0, jds: 0, read: 0, kept: 0,
         rated: run.rated, day: st.day, scope: settings.scope, browser: browserName(), keptToday: st.daily.kept,
-        rating: settings.rateModel, version: ext.runtime.getManifest().version,
+        rating: settings.rateModels.join(' + '), version: ext.runtime.getManifest().version,
       };
       const u = await sendPending(st, settings.token, summary, (n) => { st.daily.uploaded = (st.daily.uploaded || 0) + n; });
       if (!u.ok) note = note || `upload failed: ${u.short}`;
@@ -1223,7 +1267,7 @@ async function jobsStatus() {
     skillCount: mySkills(extraList(settings)).size, resumeSkills: JOB_PROFILE.skills.length, skillsGenerated: JOB_PROFILE.generated,
     // The AI rating. Never a key itself: only the last 4 characters of each.
     rating: {
-      on: rating.on, why: rating.why, keys: settings.groqKeys.map(keyHint), model: settings.rateModel, defaultModel: RATE.model,
+      on: rating.on, why: rating.why, keys: settings.groqKeys.map(keyHint), model: settings.rateModel, defaultModel: RATE.model, models: settings.rateModels,
       calls: settings.rateCalls, access: rating.access,
       resumes: rating.resumes ? { backend: profileSummary(rating.resumes.sde, 'backend'), ai: profileSummary(rating.resumes.genai, 'ai') } : null,
       retryAt: st.rateRetryAt || null, today: (st.daily && st.daily.rate) || null, stop: st.rateStop || null, last: st.lastRate || null,
@@ -1282,7 +1326,7 @@ export const jobsHandlers = {
     const next = cleanSettings({ ...cur, ...allowed, ...('token' in allowed ? { pairedAt: null } : {}) });
     await ext.storage.local.set({ [S]: next });
     // New keys, model or daily cap: whatever stopped the rating may be fixed now.
-    if (next.groqKeys.join() !== cur.groqKeys.join() || next.rateModel !== cur.rateModel || next.rateCalls !== cur.rateCalls) {
+    if (next.groqKeys.join() !== cur.groqKeys.join() || next.rateModel !== cur.rateModel || next.rateModels.join() !== cur.rateModels.join() || next.rateCalls !== cur.rateCalls) {
       const st = await loadState();
       st.rateStop = null;
       if (!running && st.rateQueued) {
@@ -1369,7 +1413,7 @@ export const jobsHandlers = {
   // What xAI says about the saved key (never the key itself), and whether it has the model.
   async jobsKeyCheck() {
     const s = await loadSettings();
-    return checkKeys(s.groqKeys, s.rateModel);
+    return checkKeys(s.groqKeys, s.rateModel, s.rateModels);
   },
   /**
    * "Start over": your site deletes every job the finder put there (both lists); this browser forgets

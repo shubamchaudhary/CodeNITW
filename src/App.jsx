@@ -9,6 +9,7 @@ import { ToastContainer, Slide, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import OwnerRoute from "./components/OwnerRoute";
 import AuthPrompt from "./components/AuthPrompt";
+import FloatingTimer from "./components/FloatingTimer";
 import { startCloudSync, stopCloudSync, onSyncNotice } from "./Data/cloudSync";
 import { startNoteHistory, stopNoteHistory } from "./Data/noteHistory";
 import { setAuthState } from "./Data/authGate";
@@ -140,6 +141,8 @@ function App() {
         </div>
         <Footer />
         <AuthPrompt />
+        {/* The focus timer's small corner clock, on every page but Planning. */}
+        <FloatingTimer />
         {tourWanted && (
           <Suspense fallback={null}>
             <SiteTour />
