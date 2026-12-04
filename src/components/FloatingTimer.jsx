@@ -62,7 +62,10 @@ function usePageCard(items) {
       return items.find((i) => i.source === source && i.refId === refId) || null;
     }
     if (location.pathname.startsWith("/dsa-prep")) {
-      const topic = new URLSearchParams(location.search).get("topic");
+      const params = new URLSearchParams(location.search);
+      const problem = params.get("problem");
+      if (problem) return items.find((i) => i.source === "dsa" && i.refId === problem) || null;
+      const topic = params.get("topic");
       if (!topic) return null;
       const here = items.filter((i) => i.source === "dsa" && i.meta === topic);
       return here.find((i) => !isSourceComplete("dsa", i.refId)) || null;

@@ -65,6 +65,7 @@ export const CORE_STACK_TOPICS = [
     "questions": [
       "How does HashMap work internally — hashing, buckets and collisions?",
       "HashMap vs ConcurrentHashMap — how does ConcurrentHashMap stay thread-safe without locking the whole map?",
+      "equals() and hashCode() — what is the contract, and what breaks if you override only one?",
       "ArrayList vs LinkedList — and how does an ArrayList grow?",
       "What changed in HashMap in Java 8 (treeification)?",
       "What are load factor, resizing and rehashing in a HashMap?",
@@ -78,7 +79,7 @@ export const CORE_STACK_TOPICS = [
     ],
     "asked": {
       "posts": 135,
-      "items": 12
+      "items": 13
     }
   },
   {
@@ -134,7 +135,7 @@ export const CORE_STACK_TOPICS = [
     "section": "java",
     "sectionLabel": "Java Core",
     "priority": "P0",
-    "title": "Streams live-coding — the Employee / Transaction drill",
+    "title": "Streams live-coding — group, aggregate, sort",
     "why": "NEW. Streams are tested by writing them, not describing them: \"customers whose total amount > 5000 from a transaction list\" was reported verbatim in a 2026 SDE-2 loop, and second-highest-salary and group-by-department variants recur across write-ups. Knowing what map and flatMap do is not the same as producing groupingBy + collectingAndThen under a timer.",
     "resources": [
       {
@@ -222,7 +223,7 @@ export const CORE_STACK_TOPICS = [
     "section": "java",
     "sectionLabel": "Java Core",
     "priority": "P0",
-    "title": "Strings, immutability, equals/hashCode & singletons",
+    "title": "Singletons, Strings & immutability",
     "why": "Raised from P1 and widened to Strings. A 2026 SDE-2 write-up asked both \"why are Strings immutable?\" and \"why does double-checked locking break without volatile?\" by name, and String vs StringBuilder vs StringBuffer is on every 2026 core-Java list. Cheap to own, embarrassing to miss.",
     "resources": [
       {
@@ -263,7 +264,6 @@ export const CORE_STACK_TOPICS = [
     "duration": "1h 19m",
     "questions": [
       "Write a thread-safe Singleton — then make it lazy with double-checked locking. Why is volatile needed?",
-      "equals() and hashCode() — what is the contract, and what breaks if you override only one?",
       "Why are Strings immutable? What is the String pool?",
       "How do you create an immutable class?",
       "Shallow copy vs deep copy?",
@@ -273,7 +273,7 @@ export const CORE_STACK_TOPICS = [
     ],
     "asked": {
       "posts": 111,
-      "items": 8
+      "items": 7
     }
   },
   {

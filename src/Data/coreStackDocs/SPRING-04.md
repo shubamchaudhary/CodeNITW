@@ -1,6 +1,4 @@
-# Spring Part 4: JPA and Spring Data JPA
-
-JPA is the most-asked part of Spring data access. The questions, from most to least asked: **optimistic vs pessimistic locking**, **lazy vs eager and LazyInitializationException**, **the N+1 problem**, **pagination and why a deep OFFSET is slow**, **owning side and mappedBy**, **JPA vs Hibernate vs Spring Data JPA**, then many-to-many, query types, cascades, `save()` and dirty checking, and caching. Each section explains how the thing works first, then gives the answer to say out loud.
+# JPA and Spring Data JPA
 
 ## 1. JDBC, JPA, Hibernate and Spring Data JPA
 

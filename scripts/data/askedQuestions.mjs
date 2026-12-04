@@ -755,6 +755,22 @@ export const ASKED = {
         ]
       },
       {
+        "q": "equals() and hashCode() — what is the contract, and what breaks if you override only one?",
+        "a": "Contract: if `a.equals(b)` then `a.hashCode() == b.hashCode()`. (Equal hashes do **not** require equal objects.)\n\nOverride only `equals` → two \"equal\" objects land in different buckets, so a HashSet keeps both and `map.get()` misses. Override only `hashCode` → same bucket, but `equals` still compares references, so no match.\n\nUse the same fields in both, keep them immutable, and let a `record` or `Objects.hash(...)` do the work.",
+        "n": 19,
+        "companies": [
+          "Apple",
+          "EPAM",
+          "Visa",
+          "Arrise Solutions",
+          "JPMorgan",
+          "SentinelOne",
+          "TomTom",
+          "Walmart",
+          "Zycus"
+        ]
+      },
+      {
         "q": "ArrayList vs LinkedList — and how does an ArrayList grow?",
         "a": "- **ArrayList**: a resizable array. Index access O(1). Insert/remove in the middle O(n) (shifting). When full it grows by **1.5×** and copies.\n- **LinkedList**: doubly linked nodes. Insert/remove at a known node O(1), but **finding** the node is O(n), and every node costs extra memory and cache misses.\n\nIn practice ArrayList wins almost always — say so. LinkedList only makes sense as a queue/deque, and even there `ArrayDeque` is usually better.",
         "n": 16,
@@ -1413,22 +1429,6 @@ export const ASKED = {
           "Visa",
           "athenahealth",
           "ASM Technologies"
-        ]
-      },
-      {
-        "q": "equals() and hashCode() — what is the contract, and what breaks if you override only one?",
-        "a": "Contract: if `a.equals(b)` then `a.hashCode() == b.hashCode()`. (Equal hashes do **not** require equal objects.)\n\nOverride only `equals` → two \"equal\" objects land in different buckets, so a HashSet keeps both and `map.get()` misses. Override only `hashCode` → same bucket, but `equals` still compares references, so no match.\n\nUse the same fields in both, keep them immutable, and let a `record` or `Objects.hash(...)` do the work.",
-        "n": 19,
-        "companies": [
-          "Apple",
-          "EPAM",
-          "Visa",
-          "Arrise Solutions",
-          "JPMorgan",
-          "SentinelOne",
-          "TomTom",
-          "Walmart",
-          "Zycus"
         ]
       },
       {

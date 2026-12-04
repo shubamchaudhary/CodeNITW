@@ -1,6 +1,4 @@
-# Spring Part 1: @Transactional: Isolation, Propagation, Rollback and Proxies
-
-`@Transactional` is the most-asked Spring topic. The questions, from most to least asked: **isolation levels and what each prevents**, **what @Transactional does and where it belongs**, **propagation (REQUIRED vs REQUIRES_NEW and the rest)**, **which exceptions roll back**, **rolling back across several services**, and **how it works underneath, including why self-invocation breaks it**. Each section explains the mechanism first, then gives the answer to say out loud.
+# @Transactional: Isolation, Propagation, Rollback and Proxies
 
 **Mental model.** If a checkout fails, start with the rows that must succeed together. Trace the call from the caller through the Spring proxy and put a box around each physical database transaction. Propagation tells you which writes share a box. Isolation tells you what a concurrent checkout can see or change while that box is open. At the end, identify who requests the commit and whether the transaction is still eligible to commit.
 

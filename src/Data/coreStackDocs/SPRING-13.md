@@ -1,6 +1,4 @@
-# Spring Part 13: Method Security: @PreAuthorize and @PostAuthorize
-
-The question asked here is one: **"How do you implement role-based access control in Spring?"** The strong answer covers URL rules, method security with `@PreAuthorize`, roles vs authorities, and ownership checks.
+# Method Security: @PreAuthorize and @PostAuthorize
 
 ## 1. Two layers of authorization
 

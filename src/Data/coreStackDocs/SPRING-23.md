@@ -1,6 +1,4 @@
-# Spring Part 23: JWT: Structure, Verification, Refresh and Revocation
-
-By far the most-asked question here is **"how does a JWT work: its structure and how it is verified?"** (asked about seven times more often than anything else). The follow-ups: **where Spring validates it**, **access vs refresh tokens and where to store them**, and **how to revoke a JWT before it expires**.
+# JWT: Structure, Verification, Refresh and Revocation
 
 ## 1. How a JWT works: structure and verification
 

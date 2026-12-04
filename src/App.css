@@ -104,3 +104,10 @@ html .Toastify__toast button {
   from { opacity: 0; transform: translateY(-6px) scale(0.97); }
   to { opacity: 1; transform: none; }
 }
+
+/* The DSA problem a plan card opened: a brief orange ring so it's easy to spot. */
+.dsa-flash { animation: dsa-flash 2.4s ease-out; }
+@keyframes dsa-flash {
+  0%, 35% { box-shadow: 0 0 0 2px var(--accent); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
