@@ -401,6 +401,7 @@ export async function startMock({ key, cert }) {
     // `openings` (openingId, profile, ai) so the scenarios read them the same way.
     if (finder && j.pendingJobs === true) return state.radarMode === 'old' ? reply(400, { error: 'no-openings' }) : reply(200, { ok: true, finder: true, jobs: state.dbPending || [] });
     if (finder && Array.isArray(j.jobs)) {
+      if (state.radarMode === 'offlineUpload') return reply(503, {error:'temporarily unavailable'});
       if (state.radarMode === 'old') return reply(400, { error: 'no-openings' });
       const openings = j.jobs.filter((x) => x.status === 'scored').map((x) => ({
         openingId: x.id, company: x.company, title: x.title, url: x.url, apply: x.apply, applyUrl: x.applyUrl, profile: x.score.list,

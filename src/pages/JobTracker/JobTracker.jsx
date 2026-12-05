@@ -282,12 +282,12 @@ export default function JobTracker() {
   }, []);
 
   // ── Radar openings ─────────────────────────────────────────────────────────
-  // The radar drops an opening within a month, so older hides are let go.
+  // Saved Naukri openings and their skip decisions have no expiry.
   const hideOpening = useCallback(
     (key) =>
       persistState((prev) => {
         const cut = Date.now() - 60 * 24 * 60 * 60 * 1000;
-        const kept = Object.fromEntries(Object.entries(prev.radarHidden || {}).filter(([, t]) => t > cut));
+        const kept = Object.fromEntries(Object.entries(prev.radarHidden || {}).filter(([id, t]) => id.startsWith("nk:") || t > cut));
         return { ...prev, radarHidden: { ...kept, [key]: Date.now() } };
       }),
     [persistState]

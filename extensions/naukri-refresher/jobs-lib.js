@@ -4,7 +4,6 @@ import { findSkills, skillOf, withParents } from './skills-dict.js';
 import { JOB_PROFILE } from './job-profile.js';
 import { lowPayList, lowPayMatch } from './low-pay.js';
 import { NAUKRI_ORIGIN, MIN, HOUR, DAY } from './lib.js';
-import { FINDER_DAYS } from './finder-window.js';
 
 export const SITE_ORIGIN = 'https://interviewplanprep.vercel.app';
 export const RADAR_API_URL = `${SITE_ORIGIN}/api/radar`;
@@ -12,13 +11,9 @@ export const RADAR_API_MATCH = `${SITE_ORIGIN}/*`;
 // Opening this page in a browser, signed in to your site, connects that browser's job finder.
 export const SITE_JOBS_URL = `${SITE_ORIGIN}/job-tracker?tab=openings`;
 
-// Bump when the rules change: the finder then forgets today's verdicts and reads everything again.
-export const RULES_VERSION = 11; // v11 (2026-12-03): last 1 day, parser = experience + posted pay + excluded companies only
-
+export const RULES_VERSION = 12;
 export const RULES = Object.freeze({
-  maxAgeH: 36, // Naukri's own "last 1 day" filter decides; this only guards against a stale label
-  showHours: FINDER_DAYS * 24,
-  showTop: 100, // initial page size for jobs you apply to on Naukri
+  maxAgeH: 72,
   minPayL: 18, // LPA the top of a salary the job shows must reach
   maxMinYears: 2.5, // the years it asks for must start below this ("less than 2.5 years")
   minMaxYears: 2, // ...and reach this, so "0–1 yrs" fresher roles are out
@@ -29,21 +24,15 @@ export const RULES = Object.freeze({
   aiShare: 0.4, // AI-first when GenAI/ML work is at least this share of the JD's technology
 });
 
-// Every page of every search, so a run can be long: it works in hour-long stretches, resting 10
-// minutes between them, until every search is read to the end. Where it stops (the day's caps, a
-// check from Naukri), the next run picks up. The caps are a safety net, not a target.
+// A stretch limits continuous browsing. The next stretch resumes the same search cursors.
 export const FINDER_LIMITS = Object.freeze({
-  runMinutes: 60, // one stretch of a run
-  pagesPerRun: 500, // search pages and job pages together, in one stretch
-  stretches: 6, // a run goes on, stretch after stretch, until every listing is read (or the day's caps)
-  restMin: 10, // the rest between stretches
-  pagesPerDay: 3000,
-  jdPerDay: 1500, // job pages opened per day
-  pagesPerSearch: 100, // 2,000 results: past that a search is too broad to be about you
+  runMinutes: 60,
+  pagesPerRun: 500,
+  restMin: 10,
   pauseMin: 4_000, // ms between page loads, picked at random in [min, max]
   pauseMax: 9_000,
   pageWaitMs: 15_000, // how long a page may take to show its results
-  uploadMax: 60, // jobs per upload to the database (each carries its JD)
+  uploadMax: 60, // jobs per upload to the database
   lockTtlMin: 90,
 });
 
@@ -56,10 +45,7 @@ export const PROFILES = Object.freeze({
 // What one browser searches for: both lists, or only the one its Naukri account applies to.
 export const SCOPES = Object.freeze(['both', 'backend', 'ai']);
 
-// The searches, with Naukri's own filters on each: 2 years of experience, posted in the last 3 days
-// (Naukri has no 48-hour filter; the card check drops "2 days ago"). Every page of each is read.
-// `profile` is the list a search is for; what a job turns out to be decides its list, and a job
-// several searches find is read once.
+// Search groups control discovery only. Every result enters the same inbox.
 export const SEARCHES = Object.freeze([
   { k: 'java spring boot developer', profile: 'backend' },
   { k: 'generative ai engineer', profile: 'ai' },
@@ -106,7 +92,7 @@ const RUN_JITTER = 7 * MIN;
 /** Naukri's own search page for a keyword, with its filters in the URL. */
 export function searchUrl(k, page = 1) {
   const slug = String(k).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return `${NAUKRI_ORIGIN}/${slug}-jobs${page > 1 ? `-${page}` : ''}?k=${encodeURIComponent(k)}&experience=2&jobAge=1`;
+  return `${NAUKRI_ORIGIN}/${slug}-jobs${page > 1 ? `-${page}` : ''}?k=${encodeURIComponent(k)}&jobAge=3`;
 }
 
 // ---------------------------------------------------------------- days and run times
@@ -167,7 +153,7 @@ export function normalizeJob(raw) {
   const fromUrl = url && (url.match(/-(\d{9,})(?:[?#/]|$)/) || [])[1];
   const box = raw.ambitionBoxData || {};
   return {
-    id: clean(raw.jobId) || fromUrl || '',
+    id: fromUrl || clean(raw.jobId) || '',
     url,
     title: clean(raw.title),
     company: clean(raw.companyName || raw.company),
@@ -259,7 +245,7 @@ export function parseLakhs(label) {
   else if (Math.max(...nums) >= 10_000) toL = (n) => n / 1e5; // plain rupees a year
   else return null;
   const vals = nums.slice(0, 2).map((n) => toL(n));
-  if (/month|\/m\b|per mon/.test(t)) return null; // a stipend or monthly figure: not a CTC
+  if (/month|\/m\b|per mon|usd|eur|gbp|\$/.test(t)) return null; // a stipend or monthly figure: not a CTC
   return { minL: Math.min(...vals), maxL: Math.max(...vals) };
 }
 
@@ -554,41 +540,34 @@ export function cardCheck(raw, { now, mine = MY_SKILLS, minScore = RULES.minScor
   return { keep: true, job, day, ageH, years, pay, fit: t.fit, titleAi: t.ai, chips, cardRank };
 }
 
-/**
- * Admission to the LLM queue: the only rules outside the model (v11, the user's choice: "the only
- * parser filter will be the years of experience and the job pay if it is given, and excluding a
- * few companies"). Everything else, title and stack included, is the model's call.
- *   - years: the range must start under 2.5 and reach 2 (a listing that doesn't say goes through);
- *   - pay: a posted range topping out under 18 LPA is out (hidden or open-ended pay goes through);
- *   - company: the excluded list (low-pay.js, or your own in the settings).
- * A missing posting time goes through: Naukri's "last 1 day" search filter already chose it.
- */
-export function finderEligibility(raw, now, { lowPay = LOW_PAY } = {}) {
+// The portal supplies the three-day window when a card omits its posting time.
+export function finderEligibility(raw, now) {
   const job = normalizeJob(raw);
-  const fail = (why) => ({ keep: false, why, job });
-  if (!job.id || !job.url) return fail('missing listing ID or URL');
-  if (job.applied) return fail('you applied on Naukri');
+  const fail = why => ({ keep: false, why, job });
+  if (!/^[A-Za-z0-9_-]{4,40}$/.test(job.id || "") || !job.url) return fail('missing listing ID or URL');
   const age = postedAgeH(job, now);
-  const post = age == null ? now : postedTimeOf(job, age, now);
-  if (now - post >= RULES.maxAgeH * HOUR) return fail('posted over a day ago');
+  const post = age == null ? null : postedTimeOf(job, age, now);
+  if (post && now - post >= RULES.maxAgeH * HOUR) return fail('posted at least three days ago');
   const years = parseYears(job.expText);
   if (years && years.min >= RULES.maxMinYears) return fail(`asks ${years.min}+ years`);
   if (years?.max != null && years.max < RULES.minMaxYears) return fail('experience range ends below 2 years');
   const { pay } = finderSalary(job);
   if (pay && pay.hi < RULES.minPayL) return fail(`posted pay tops out under ${RULES.minPayL} LPA`);
-  const excluded = lowPayMatch(job.company, lowPay);
-  if (excluded) return fail(`excluded company (${excluded.trim()})`);
   return { keep: true, job, post, years, pay: pay || null, day: trackerDay(now) };
 }
 
-// A published salary floor alone cannot establish a ceiling. Keep the original wording for Groq.
+// A published salary floor alone cannot establish a ceiling. Keep the original wording for review.
 export function finderSalary(job) {
-  const p = parsePay(job);
   const label = job.salaryText || '';
+  const published = parseLakhs(label);
+  const p = published ? { kind: 'shown', ...published } : parsePay(job);
+  if (/not disclosed|undisclosed|confidential/i.test(label) || (job.salary?.hideSalary && !published)) {
+    return { display: { verdict: 'unknown', text: 'Pay undisclosed' } };
+  }
   if (p.kind !== 'shown') return { display: payLabel(p) };
-  const openRange = /\b(?:starting (?:at|from)|onwards?|at least|and (?:above|up))\b|\d\s*\+/.test(label.toLowerCase()) ||
+  const openRange = /\b(?:starting (?:at|from)|from|minimum|onwards?|at least|and (?:above|up))\b|\d\s*\+/.test(label.toLowerCase()) ||
     (job.salary?.minimumSalary > 0 && !Number(job.salary.maximumSalary) && !/\d.*[-–].*\d/.test(label));
-  if (openRange) {
+  if (openRange && !/\d\s*(?:lpa|lacs?|lakhs?)?\s*(?:[-–—]|to)\s*\d/i.test(label)) {
     const salary = /\d/.test(label) ? label : `From ${p.minL} LPA`;
     return { salary, display: { verdict: 'floor', text: salary } };
   }

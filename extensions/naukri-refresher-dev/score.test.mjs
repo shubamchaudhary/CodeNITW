@@ -9,7 +9,7 @@ import { scoreRequest, parseScore, jdForPrompt, SCORE_MODELS, SCORE_RULES } from
 import { startRater } from '../naukri-refresher/rate.js';
 import { RATE } from '../naukri-refresher/rate-lib.js';
 import { listing, TEST_RESUME } from './mock-naukri.mjs';
-import { upsertJobs, pendingJobs, readDays, jobFields, trimDay, trackerDay, DAY_TOP } from '../../api/_lib/naukri-jobs.mjs';
+import { upsertJobs, readOpenings } from '../../api/_lib/naukri-jobs.mjs';
 
 const now = Date.now();
 const H = 3_600_000;
@@ -17,7 +17,7 @@ const card = (over = {}, opts) => finderEligibility(listing(1, over), now, opts)
 const exp = (label) => ({ type: 'experience', label });
 const sal = (label) => ({ type: 'salary', label });
 
-test('admission: only experience, posted pay and excluded companies; title, stack and chips are the LLM\'s call', () => {
+test('only age, stated years and a known salary ceiling filter cards', () => {
   for (const over of [
     { title: 'Frontend Engineer', tagsAndSkills: 'React,Redux' },
     { title: 'QA Engineer', tagsAndSkills: 'Selenium' },
@@ -32,13 +32,9 @@ test('admission: only experience, posted pay and excluded companies; title, stac
   assert.equal(why({ placeholders: [exp('3-6 Yrs')] }), 'asks 3+ years');
   assert.equal(why({ placeholders: [exp('0-1 Yrs')] }), 'experience range ends below 2 years');
   assert.equal(why({ placeholders: [exp('1-3 Yrs'), sal('6-10 Lacs PA')] }), 'posted pay tops out under 18 LPA');
-  assert.equal(why({ companyName: 'Capgemini Technology Services India Limited' }), 'excluded company (capgemini)');
-  assert.equal(why({ companyName: 'Infosys' }), 'excluded company (infosys)');
-  assert.equal(card({ companyName: 'Infosys' }, { lowPay: [' acme '] }).keep, true, 'your own list replaces the default');
-  assert.equal(why({ companyName: 'Acme Corp' }, { lowPay: [' acme '] }), 'excluded company (acme)');
-  assert.equal(why({ isApplied: true }), 'you applied on Naukri');
-  assert.equal(why({ footerPlaceholderLabel: '2 Days Ago', createdDate: now - 48 * H }), 'posted over a day ago');
-  assert.equal(card({ footerPlaceholderLabel: '1 Day Ago', createdDate: now - 24 * H }).keep, true);
+  assert.ok(card({ companyName: 'Infosys', isApplied: true }).keep);
+  assert.ok(card({ createdDate: now - 71 * H, footerPlaceholderLabel: '2 Days Ago' }).keep);
+  assert.equal(card({ createdDate: now - 72 * H, footerPlaceholderLabel: '3 Days Ago' }).keep, false);
 });
 
 const summaries = { backend: 'Documented skills: Java, Spring Boot', ai: 'Documented skills: Python, LangGraph' };
@@ -112,82 +108,35 @@ test("a model Groq doesn't serve drops out; the other model carries on", async (
 
 // ---------------------------------------------------------------- the database, on a fake Firestore
 
-function fakeStore() {
-  const data = new Map(); // "col/id" → doc
-  const snap = (path) => ({ exists: data.has(path), id: path.split('/')[1], data: () => structuredClone(data.get(path)), get: (k) => data.get(path)?.[k], ref: { path } });
+test('10,050 distinct IDs survive identical titles, retries, time and tied page boundaries', async () => {
+  const rows = new Map();
   const store = {
-    data,
-    collection: (name) => ({
-      doc: (id) => ({ id, path: `${name}/${id}` }),
-      where: (field, op, value) => ({
-        limit: (n) => ({
-          get: async () => {
-            const docs = [...data.entries()].filter(([k, v]) => k.startsWith(name + '/') && (op === 'in' ? value.includes(v[field]) : op === '==' ? v[field] === value : op === '<' ? v[field] < value : false))
-              .slice(0, n).map(([k]) => snap(k));
-            return { size: docs.length, docs };
-          },
-        }),
-      }),
+    runTransaction: fn => fn({
+      getAll: (...refs) => refs.map(id => ({ ref:id, id, exists:rows.has(id), data:()=>rows.get(id) })),
+      set: (id, data) => rows.set(id, {...rows.get(id), ...data}),
     }),
-    getAll: async (...refs) => refs.map((r) => snap(r.path)),
-    batch: () => {
-      const ops = [];
-      return {
-        set: (ref, d, o) => ops.push(() => data.set(ref.path, o?.merge ? { ...(data.get(ref.path) || {}), ...d } : d)),
-        delete: (ref) => ops.push(() => data.delete(ref.path)),
-        commit: async () => ops.forEach((f) => f()),
-      };
-    },
-    runTransaction: async (fn) => fn({ get: async (ref) => snap(ref.path), set: (ref, d) => data.set(ref.path, d) }),
+    collection: () => ({
+      doc: id => id, select(){return this}, orderBy(){return this},
+      startAfter(t,id){this.after=id;return this},
+      limit(n){this.n=n;return this},
+      get(){
+        const docs = [...rows.keys()].sort().reverse().filter(id=>!this.after || id<this.after)
+          .slice(0,this.n).map(id=>({id,data:()=>rows.get(id)}));
+        return {docs,size:docs.length};
+      },
+    }),
   };
-  return store;
-}
-
-const dbJob = (id, status, score = null, over = {}) => ({
-  id, title: 'Java Developer', company: 'Acme', url: `https://www.naukri.com/job-listings-x-${id}`, exp: '1-3 Yrs', postedTime: now - H,
-  jd: 'Build Spring Boot services.', status, ...(score && { score }), ...over,
-});
-
-test('the database: a job is stored when its JD is read, scored later, and listed on its day', async () => {
-  const store = fakeStore();
-  const day = trackerDay(now);
-  let r = await upsertJobs(store, [dbJob('111111', 'pending'), dbJob('222222', 'pending'), { id: 'bad id!' }], { now });
-  assert.deepEqual([r.saved, r.scored, r.skipped], [2, 0, 1]);
-  assert.equal(store.data.get('naukriJobs/111111').pendingDay, day);
-  assert.equal((await pendingJobs(store, { now })).length, 2, 'waiting for a score, with their JD');
-
-  r = await upsertJobs(store, [dbJob('111111', 'scored', { backend: 91, ai: 30, list: 'backend', reason: 'Java.', matched: ['Java'], missing: [], model: 'openai/gpt-oss-20b' }, { jd: '' })],
-    { now: now + 1000, summary: { browser: 'Chrome', scope: 'both', pages: 10 } });
-  const doc = store.data.get('naukriJobs/111111');
-  assert.equal(doc.status, 'scored');
-  assert.equal(doc.score, 91);
-  assert.equal(doc.pendingDay, null);
-  assert.equal(doc.jd, 'Build Spring Boot services.', 'an empty JD never replaces the stored one');
-  assert.equal(doc.firstSeen, now, 'first seen stays');
-  assert.deepEqual((await pendingJobs(store, { now })).map((d) => d.id), ['222222']);
-
-  // The other browser sends the same job again, still pending: the score stays.
-  await upsertJobs(store, [dbJob('111111', 'pending')], { now: now + 2000 });
-  assert.equal(store.data.get('naukriJobs/111111').status, 'scored');
-  assert.equal(store.data.get('naukriJobs/111111').score, 91);
-
-  const [today] = await readDays(store, { now, n: 1 });
-  assert.equal(today.day, day);
-  assert.deepEqual(today.counts, { backend: 1, ai: 0 });
-  assert.equal(today.jobs['111111'].sc, 91);
-  assert.equal(today.jobs['111111'].jd, undefined, 'no JD in the day list');
-  assert.equal(today.runs['Chrome-both'].pages, 10);
-});
-
-test('the day list keeps the best of each list; a score out of 1–100 is not stored', () => {
-  const jobs = {};
-  for (let i = 0; i < DAY_TOP + 50; i++) jobs[`b${i}`] = { L: 'backend', sc: (i % 100) + 1 };
-  jobs.a1 = { L: 'ai', sc: 5 };
-  const out = trimDay(jobs);
-  assert.equal(Object.values(out).filter((e) => e.L === 'backend').length, DAY_TOP);
-  assert.ok(out.a1, 'the other list keeps its own');
-  assert.ok(Object.values(out).filter((e) => e.L === 'backend').every((e) => e.sc >= 5));
-  assert.equal(jobFields(dbJob('333333', 'scored', { backend: 0, ai: 50 })), null);
-  assert.equal(jobFields(dbJob('333333', 'scored', { backend: 50, ai: 50.5 })), null);
-  assert.equal(jobFields({ ...dbJob('333333', 'pending'), url: 'javascript:alert(1)' }).url, undefined);
+  const all = Array.from({length:10050}, (_,i)=>({id:String(100000+i),title:'Same title',status:'collected'}));
+  for(let i=0;i<all.length;i+=60) await upsertJobs(store,all.slice(i,i+60),{now});
+  await upsertJobs(store,[all[0],all[0]],{now:now+9000*H});
+  assert.equal(rows.size,all.length);
+  assert.equal(rows.get(all[0].id).firstSeen,now);
+  const ids = new Set();
+  let cursor;
+  do {
+    const page = await readOpenings(store,'id',cursor);
+    for(const j of page.jobs) ids.add(j.id);
+    cursor = page.nextCursor && {time:now,id:page.nextCursor.split(':')[1]};
+  } while(cursor);
+  assert.equal(ids.size, all.length);
 });

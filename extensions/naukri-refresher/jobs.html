@@ -46,7 +46,7 @@
 <body>
   <main>
     <h1>Job finder</h1>
-    <p class="muted">The finder reads Naukri search results from the last day for your experience range. Only experience, a posted salary under 18 LPA and your excluded companies are filtered before Groq; Groq scores every other job 1–100 for Backend and for AI. Every job is saved to your site's database. Open the report to inspect decisions and pending jobs.</p>
+    <p class="muted">Searches the last three days and saves every listing that passes the experience and disclosed pay checks. Each Naukri ID appears once. Saved openings stay in your tracker for manual review.</p>
 
     <div id="halted" class="card bad" hidden>
       <b>Paused:</b> <span id="haltedMsg"></span>
@@ -82,16 +82,15 @@
           <option value="ai">AI only (this browser's Naukri account applies to AI-first roles)</option>
         </select>
       </div>
-      <p class="small muted" style="margin-top:8px">If your two Naukri accounts are in two browsers, pick Backend in one and AI in the other. Each account then reads only its own searches, which is half the pages. A job still goes on the list it fits, whichever search found it. With one browser, keep "Both lists".</p>
+      <p class="small muted" style="margin-top:8px">Choose which searches run in this browser. All results go to one inbox.</p>
       <p class="small muted" id="scopeSearches"></p>
     </div>
 
     <h2>Today</h2>
     <div class="stats">
-      <div class="stat"><span class="muted small">Backend list</span><b id="sBackend">0</b></div>
-      <div class="stat"><span class="muted small">AI list</span><b id="sAi">0</b></div>
+      <div class="stat"><span class="muted small">Accepted</span><b id="sAccepted">0</b></div>
+      <div class="stat"><span class="muted small">Waiting to sync</span><b id="sPending">0</b></div>
       <div class="stat"><span class="muted small">Listings read</span><b id="sRead">0</b></div>
-      <div class="stat"><span class="muted small">Job pages (JDs) read</span><b id="sJds">0</b></div>
       <div class="stat"><span class="muted small">Pages read in all</span><b id="sPages">0</b></div>
       <div class="stat"><span class="muted small">Upload entries today</span><b id="sSent">0</b></div>
     </div>
@@ -100,48 +99,13 @@
     <div class="row">
       <button id="now" type="button">Find jobs now</button>
       <button id="rescan" type="button" class="secondary" title="Forget what it judged and start the sweep again from every search's first page. Your site keeps its jobs.">Re-scan</button>
-      <a class="btn" href="jobs-report.html" target="_blank" style="display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:6px;color:var(--text);text-decoration:none;font:600 13px system-ui,sans-serif" title="Every listing it judged, why, the JDs it read and the prompts it sent">Open the report</a>
+      <a class="btn" href="jobs-report.html" target="_blank" style="display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:6px;color:var(--text);text-decoration:none;font:600 13px system-ui,sans-serif" title="Recent listings and upload status">Open the report</a>
       <button id="unlock" type="button" class="secondary" hidden title="The page says a run is going, but none is (a run that died, or the extension was reloaded): clears it so the buttons work again">Unlock</button>
-      <button id="startOver" type="button" class="secondary" title="Delete every job the finder put on your site (both lists), forget everything it read, and read every listing of the last day again, now">Start fresh…</button>
-    </div>
-    <div id="startOut" class="out" hidden></div>
-
-    <h2>AI rating (Groq)</h2>
-    <div class="card">
-      <p id="rateLine" class="small">Checking…</p>
-      <p class="small muted">Each listing gets one profile decision and score. Keys share the work and rest at their limits. The local report keeps the exact prompt and answer. Keys stay in this browser and go only to api.groq.com.</p>
-      <div class="row">
-        <input id="groqKeys" type="password" autocomplete="off" placeholder="Your Groq keys, comma-separated: key1,key2,key3 (up to 10)" aria-label="Groq API keys">
-        <button id="saveKeys" type="button">Save keys</button>
-      </div>
-      <p class="small muted" id="keysSaved" style="margin-top:6px"></p>
-      <div class="row">
-        <button id="checkKeys" type="button" class="secondary">Check keys</button>
-        <button id="dropKeys" type="button" class="secondary">Remove keys</button>
-        <button id="rateNow" type="button" class="secondary" title="Rate the jobs that wait for a rating now, without opening Naukri">Rate waiting jobs now</button>
-      </div>
-      <div id="keysOut" class="out" hidden></div>
-      <div class="row" style="margin-top:10px">
-        <label for="rateModel" class="small">Models</label>
-        <input id="rateModel" type="text" autocomplete="off" spellcheck="false" aria-label="Groq models, comma-separated" title="Each model has its own Groq quota on every key, so scores are spread over all of them. Known: openai/gpt-oss-20b, qwen/qwen3.8-27b, openai/gpt-oss-120b (DeepLogLens uses 120b)" style="max-width:340px">
-        <button id="saveModel" type="button" class="secondary">Save models</button>
-        <label for="rateCalls" class="small">At most</label>
-        <select id="rateCalls" aria-label="Groq calls a day in this browser"></select>
-        <span class="small">Groq calls a day in this browser</span>
-      </div>
-      <p class="small muted" id="rateToday" style="margin-top:8px"></p>
-      <p class="small muted" id="rateKeys"></p>
-      <p class="small muted" id="rateQueue"></p>
-      <p class="small" id="rateResumes"></p>
-      <details style="margin-top:6px">
-        <summary class="small">Scoring prompt and both résumé summaries</summary>
-        <p class="small muted" style="white-space:pre-line" id="rubric"></p>
-      </details>
     </div>
 
     <h2>Instahyre company skip list</h2>
     <div class="card">
-      <p class="small muted">Instahyre uses these names when its optional company skip rule is enabled. Naukri sends eligible listings from every company to Groq.</p>
+      <p class="small muted">Instahyre uses these names when its optional company skip rule is enabled.</p>
       <textarea id="lowPay" aria-label="Companies left out" style="min-height:120px"></textarea>
       <div class="row" style="margin-top:8px">
         <button id="saveLowPay" type="button">Save the list</button>
@@ -165,10 +129,6 @@
     <details>
       <summary>Last search page read (for fixing the finder if Naukri changes its pages)</summary>
       <pre id="sample">Nothing read yet.</pre>
-    </details>
-    <details style="margin-top:8px">
-      <summary>Last job page read</summary>
-      <pre id="jdSample">Nothing read yet.</pre>
     </details>
   </main>
   <script type="module" src="jobs-page.js"></script>

@@ -50,9 +50,9 @@ function renderFunnel(list) {
   stat(f.seen, 'distinct listings seen', () => go({}));
   stat(f.cardOut, 'left out on the card alone', () => go({ outcome: 'card' }));
   stat(f.jdOpened, 'job pages (JDs) opened', () => go({ outcome: 'opened' }));
-  stat(f.pending, 'waiting for JD or Groq', () => go({ outcome: 'pending' }));
+  stat(f.pending, 'waiting for upload', () => go({ outcome: 'pending' }));
   stat(f.jdOut, 'left out after reading the JD', () => go({ outcome: 'jd' }));
-  stat(f.kept, `kept (${f.keptBackend} Backend, ${f.keptAi} AI)`, () => go({ outcome: 'kept' }));
+  stat(f.kept, 'accepted', () => go({ outcome: 'kept' }));
   stat(f.sent, 'reached your site', () => go({ outcome: 'kept' }));
   stat(f.rated, 'rated by the LLM', () => go({ outcome: 'rated' }));
   const reasons = (id, pairs, outcome) => {
@@ -191,7 +191,7 @@ $('q').addEventListener('input', () => { filter.q = $('q').value; shown = PAGE; 
 $('dlJson').addEventListener('click', async () => {
   const list = inRange();
   const out = [];
-  for (const e of list) out.push(e.k || e.stage === 'jd' ? { ...e, ...(await send('jobsAuditDoc', { id: e.id })) } : e);
+  for (const e of list) out.push(e.stage === 'jd' ? { ...e, ...(await send('jobsAuditDoc', { id: e.id })) } : e);
   download(`job-finder-report-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ funnel: funnel(list), listings: out }, null, 2), 'application/json');
 });
 $('dlCsv').addEventListener('click', () => {

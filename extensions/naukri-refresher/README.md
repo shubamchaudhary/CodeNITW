@@ -67,43 +67,13 @@ Automating your profile may be against Naukri's terms. The schedule is deliberat
 
 ## Job finder
 
-Every day around 17:00 IST (±7 min), it opens Naukri's own job search pages (posted in the last 1 day, 2 years of experience) in a muted background tab, one after another, and reads the results each page loads for itself.
-- **Every listing, not a sample:** it reads every page of every search, one page of each search in turn, so wherever a run stops each search had its share. A run works in stretches of up to an hour with 10-minute rests (up to 6 stretches) until every search has been read to the end; where it stops (the day's caps, a check from Naukri), the next run carries on. The settings page shows how far the sweep has got.
-- **No job twice:** a listing it judged in the last 3 days, kept or not, is skipped by its id: no JD is opened twice, and nothing is sent or rated twice. Each day's run reads the search pages again (Naukri's freshest filter is a whole day, so a narrower one could miss a job posted just before the last run) and only judges what's new.
-- **Start fresh** deletes the openings the Naukri finder uploaded, clears its local decisions and starts a new sweep. The other browser picks up the reset on its next sweep. The daily Groq usage tally still applies.
-- **The only rules outside the LLM** (v11, 2026-12-03): the experience asked must start under 2.5 years and reach 2 (a listing that doesn't say goes through); a posted salary topping out under 18 LPA is out (hidden or open-ended pay goes through); excluded companies (the low-pay list, editable in settings) are out. It also skips closed jobs, jobs you applied to and duplicate IDs. Title, stack and everything else are the LLM's call.
-- **Scoring:** one Groq request per job. The model gets the fixed rules, both résumé summaries (these come first, so Groq caches them and they don't count against the limits), then the job: title, company, experience, salary, listed skills and the description (up to 3,500 characters). It returns a Backend score and an AI score (1–100), a one-line reason, and the required skills you have and lack. The job goes to the list it scores higher on. The scores are stored as given: no citation checks, no stack-coverage bar.
-- **Capacity:** Groq's free limits are per model, so each key scores on gpt-oss-20b **and** qwen3.8-27b, each with its own quota (add gpt-oss-120b in settings if DeepLogLens can spare it). Keys and models take turns, each kept under 85% of its limits; a bad answer is retried on another key or model. The daily cap per browser defaults to 3,000 calls.
-- **Database:** every admitted job is written to Firestore (`naukriJobs`, one document per Naukri id) when its description is read, and again with its scores. Each day's scored jobs, best first, are kept in `naukriDays/<day>`, which the site reads in one go. A browser that lost its local queue picks up the database's unscored jobs at the start of its next run, so nothing read is lost. Jobs are kept 30 days.
-- **Tracker:** Openings → ⭐ Naukri shows today, yesterday and the day before; per list, the top 200 by score, split into Apply on Naukri and Apply on company site. "Review the rest" shows the jobs past the top 200. Job finder → Open the report still shows every decision and the exact prompt and answer.
-- **Privacy**. The keys stay in this browser. Full local résumé sources are used to build summaries. Job listings, their descriptions and scores go to your own site's database.
+Open Job Tracker while signed in to connect the browser. In the extension, open Job finder and choose the searches to run. Enable the daily schedule or click **Find jobs now**.
 
-**Two accounts, two browsers.** Popup → Job finder → **Searches for**:
-- Pick **Backend only** in the browser logged in to your Backend Naukri account, and **AI only** in the other. Each account then reads only its own searches, which is half the pages each.
-- Wherever a job is found, it still lands on the list it fits.
-- With one browser, keep **Backend + AI**.
+The finder reads search cards from the last three days. It keeps unknown experience and undisclosed pay. A stated experience range must start below 2.5 years and reach at least 2 years. A stated salary ceiling must reach 18 LPA. When a card has no date the finder relies on Naukri's three-day search filter. There is no role, company, skill or model check. The finder never applies.
 
-On your site, the ⭐ Naukri view opens on the list this browser searches for. It warns you when you look at the other account's list.
+Each page checkpoints its next position and outstanding uploads together. The browser retries unconfirmed batches. Firestore stores one document per Naukri ID in naukriJobs and preserves the first discovery date on repeat uploads. Re-scan restarts discovery and keeps the inbox.
 
-**Set it up (once per browser):**
-1. Deploy the site changes (`api/radar.mjs`, the Job tracker and the Openings tab). Until then the finder can't connect or upload.
-2. Reload the extension. In Firefox, press **Allow access** in the popup's job finder row.
-3. Connect it: in that browser, open your site's **Job tracker** while signed in to it (the popup's **Connect to your site** button opens it). The page hands the extension a token of its own and shows "Job finder connected in this browser". There's nothing to copy.
-   - That token can only send job finder openings.
-   - It's derived from `RADAR_INGEST_TOKEN`, so a new ingest token disconnects every finder until you open the site again.
-   - Pasting `RADAR_INGEST_TOKEN` in Settings → *Paste a token instead* still works.
-4. Pick **Searches for**, press **Find jobs now** and watch the first run, then check **Openings → ⭐ Naukri, last 7 days**. The first run can take a few hours (in stretches), since it reads every page of every search and each eligible job's JD; later daily runs only open what's new. What it keeps reaches your site every few minutes. Switch it on in the popup when it looks right.
-   - For the AI rating: run `node extensions/naukri-refresher-dev/make-job-profile.mjs` once (it writes `resume.local.json`), reload the extension, then paste your Groq keys in the finder's settings → **Save keys** (Firefox asks to allow api.groq.com) → **Check keys**. Eligible jobs found before that wait, and **Rate waiting jobs now** rates them.
-5. Once it works, add `RADAR_NAUKRI=off` to `.radar\.env` so the radar's JobSpy stops searching Naukri from a script. JobSpy runs got "recaptcha required" from Naukri, and the browser does this better.
-
-**Safety.**
-- **Pace:** one run at a time, 4–9 s between pages.
-- **Caps:** a stretch stops after an hour or 500 pages, then rests 10 minutes; a run has at most 6 stretches. A browser reads at most 3,000 pages a day (search pages and job pages together), 1,500 of them job pages. One search is read up to 100 pages deep (2,000 results).
-- **The sweep:** a search is read to the end, until Naukri's own total is reached, a page comes back empty, or the same page comes back again. Where a run stops, the next one carries on, and job pages a run didn't get to are read first.
-- **Re-scan** restarts discovery and reuses current ratings. Unreadable descriptions stay queued for another attempt.
-- **Pausing:** it pauses at once, with a notification, when Naukri shows an "are you human?" check (on a search page or a job page), a login page, an error, or search pages it can't read. It never retries into a block. Finish any check yourself in that browser, then press **Resume**.
-- **Settings page:** it lists why jobs were left out, recent runs, and the last search page and job page it read, for fixing the finder if Naukri changes its pages.
-- **Terms:** reading Naukri automatically may be against its terms. The pace is a person's, but reading every listing is far more pages than a person reads (a daily run of up to a few hours), so Naukri is more likely to show a check. The finder then pauses until you finish it and press Resume.
+Open **Openings → Naukri** for manual review. Use **Load older openings** to fetch more records or select a first-found date (tracker days begin at 04:00 IST). Text search covers loaded cards. Skipped and tracked jobs can be shown again. Saved jobs have no automatic expiry. The local diagnostic report has limited history.
 
 ## Instahyre apply
 

@@ -711,36 +711,24 @@ async function suite(d, mock) {
     assert.equal(mock.state.radarPosts.length, 0, 'connecting uploads nothing');
   });
 
-  const excluded = [5, 6, 8, 24, 65, 68, 69].map(EXPECT.idOf); // v11: years, posted pay, age, applied, excluded company
-  const eligible = [...new Set(Object.values(fixtures()).flat(2).map(x => x.jobId))].filter(id => !excluded.includes(id));
-  const readable = eligible.filter(id => ![63, 66, 67].map(EXPECT.idOf).includes(id));
-  const queuedIds = async () => (await getStore('jobsRateQ')).jobsRateQ.items.map(i => i.id).sort();
-
-  await step("find jobs: reads Naukri's results, opens each eligible job page and queues every readable JD", async () => {
-    await setStore({ jobsDev: { pause: [60, 120], searches: ['java spring boot developer', 'software engineer', 'generative ai engineer'] } });
-    const t0 = Date.now();
-    const r = await d.msg({ type: 'jobsNow' });
-    assert.equal(r.result.kind, 'started');
-    const s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    const pages = mock.searchPages();
-    assert.ok(pages.some((p) => p.path === '/java-spring-boot-developer-jobs' && /experience=2/.test(p.search) && /jobAge=1/.test(p.search)), "Naukri's own filters in the URL");
-    assert.ok(pages.some((p) => p.path === '/java-spring-boot-developer-jobs-2'), 'went on to page 2: Naukri says there are more');
-    assert.ok(!pages.some((p) => p.path === '/java-spring-boot-developer-jobs-3'), "stopped once Naukri's total was read");
-    // Every page of every search, one page of each search in turn.
-    assert.deepEqual(pages.map((p) => p.path), ['/java-spring-boot-developer-jobs', '/generative-ai-engineer-jobs', '/software-engineer-jobs', '/java-spring-boot-developer-jobs-2']);
-    assert.equal(s.sweep && s.sweep.done, true, JSON.stringify(s.sweep));
-    assert.deepEqual([s.sweep.over, s.sweep.searches, s.sweep.pages], [3, 3, 4]);
-    assert.deepEqual(mock.jobPages().map(p => p.path.slice(-12)).sort(), [...eligible].sort());
-    assert.deepEqual(await queuedIds(), [...readable].sort());
-    assert.equal(mock.state.radarPosts.length, 0);
-    assert.equal(s.queued, 1, 'unreadable JD stays pending');
-    assert.equal(naukriPosts().length, 0);
-    const { entries } = await d.msg({ type: 'jobsAudit' });
-    assert.equal(entries.filter(x => x.pending).length, readable.length + 1);
-    assert.ok(entries.every(x => x.k === 0 && x.w));
-    const { doc } = await d.msg({ type: 'jobsAuditDoc', id: EXPECT.idOf(61) });
-    assert.match(doc.jd, /Spring Boot/);
+  await step('three-day searches save distinct cards without visiting JDs or calling Groq', async () => {
+    await setStore({ jobsDev: { pause: [60,120], searches: ['java spring boot developer','software engineer','generative ai engineer'] } });
+    for (let pass=0; pass<2; pass++) {
+      const t = Date.now();
+      const r = await d.msg({type:'jobsNow'});
+      assert.equal(r.result?.kind,'started',JSON.stringify(r));
+      const s = await waitRun(t);
+      assert.equal(s.lastRun.outcome,'ok',JSON.stringify(s.lastRun));
+      assert.equal(s.sweep.done,true);
+      assert.equal(s.pending,0);
+    }
+    assert.ok(mock.searchPages().some(p=>p.path.endsWith('-jobs-2') && /jobAge=3/.test(p.search)));
+    assert.equal(mock.jobPages().length,0);
+    assert.equal(mock.state.groqCalls.length,0);
+    const sent = mock.state.dbPosts.flatMap(p=>p.jobs);
+    assert.ok(sent.length>10);
+    assert.equal(new Set(sent.map(j=>j.id)).size,sent.length);
+    assert.ok(sent.every(j=>j.status==='collected'));
   });
 
   await step("the finder's settings page shows the sweep and the rules", async () => {
@@ -755,25 +743,26 @@ async function suite(d, mock) {
       f.remove();
       return out;
     })()`);
-    assert.match(page.sweep, /^Sweep 1 read every page of all 3 searches \(4 pages/, page.sweep);
-    assert.doesNotMatch(page.next, /Not responding/, page.next);
-    assert.match(page.rules, /Every listing, not a sample/);
-    assert.match(page.rules, /last 1 day/);
-    assert.match(page.rules, /excluded companies/);
-    assert.match(page.rules, /unknown experience goes to Groq/);
-    assert.match(page.rules, /top 200/);
+    assert.match(page.sweep, /all 3 searches/);
+    assert.doesNotMatch(page.next, /Not responding/);
+    assert.match(page.rules, /last three days/);
   });
 
-  await step('a later run sweeps every page of every search again and queues both new listings once', async () => {
-    mock.state.srpExtra = [listing(51, { title: 'Java Backend Developer', tagsAndSkills: 'Java,Spring Boot,Redis' }), listing(52, { title: 'iOS Developer' })];
-    const before = mock.searchPages().length;
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    const s = await waitRun(t0);
-    assert.equal(mock.state.radarPosts.length, 0);
-    assert.deepEqual(await queuedIds(), [...readable, EXPECT.idOf(51), EXPECT.idOf(52)].sort());
-    assert.equal(mock.searchPages().length - before, 4, 'every page again: a new sweep');
-    assert.deepEqual([s.sweep.n, s.sweep.done], [2, true]);
+  await step('interrupted uploads survive a scan and retry without duplicating site records', async () => {
+    const count = mock.state.db.size;
+    await d.msg({type:'jobsRescan'});
+    mock.state.radarMode = 'offlineUpload';
+    const t = Date.now();
+    await d.msg({type:'jobsNow'});
+    const s = await waitRun(t);
+    assert.equal(s.pending, count);
+    mock.state.radarMode = 'ok';
+    const {jobs:st} = await getStore('jobs');
+    await setStore({jobs:{...st,retryAt:0}});
+    await d.msg({type:'jobsTickNow'});
+    for(let i=0;i<50 && (await jobs()).pending;i++) await sleep(100);
+    assert.equal((await jobs()).pending,0);
+    assert.equal(mock.state.db.size,count);
   });
 
   await step('Naukri asking "are you human?" pauses the finder at once; nothing is sent; Resume clears it', async () => {
@@ -790,42 +779,6 @@ async function suite(d, mock) {
     assert.equal(r.halted, null);
   });
 
-  await step('a check on a job page pauses it too; pending descriptions are retried after Resume', async () => {
-    mock.state.jobMode = 'captcha';
-    mock.state.srpExtra = [listing(53, { title: 'Backend Developer', tagsAndSkills: 'Java,Spring Boot,PostgreSQL,Redis' })];
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    let s = await waitRun(t0);
-    assert.equal(s.halted && s.halted.short, 'Naukri asked for a check');
-    assert.ok(s.queued >= 1, 'the interrupted job waits');
-    assert.equal(mock.state.radarPosts.length, 0, 'nothing sent');
-    mock.state.jobMode = 'ok';
-    await d.msg({ type: 'jobsResume' });
-    const t1 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    s = await waitRun(t1);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    assert.ok((await queuedIds()).includes(EXPECT.idOf(53)));
-    assert.equal(mock.state.radarPosts.length, 0);
-    mock.state.srpExtra = [];
-    await d.msg({ type: 'jobsResume' }); // the next step's run checks the site again
-  });
-
-  await step("a site that doesn't know the finder yet stops it before anything is searched or sent", async () => {
-    mock.state.radarMode = 'old';
-    try {
-      const t0 = Date.now();
-      await d.msg({ type: 'jobsNow' });
-      const s = await waitRun(t0);
-      assert.equal(s.halted && s.halted.short, 'site not updated');
-      assert.equal(mock.state.radarPosts.length, 0, 'nothing sent');
-      assert.equal(mock.searchPages().filter((p) => p.t >= t0).length, 0, 'not even searched');
-    } finally {
-      mock.state.radarMode = 'ok';
-      await d.msg({ type: 'jobsResume' });
-    }
-  });
-
   await step('switching the finder on plans one run a day, around 17:00 IST; off clears it', async () => {
     await d.msg({ type: 'jobsSave', patch: { enabled: true } });
     const s = await jobs();
@@ -836,249 +789,6 @@ async function suite(d, mock) {
     assert.ok(s.plan.at - Date.now() <= 25 * HOUR, 'within a day');
     await d.msg({ type: 'jobsSave', patch: { enabled: false } });
     assert.equal((await jobs()).plan, null);
-  });
-
-  await step('popup shows the job finder in one line', async () => {
-    const line = await d.evalExt("(async () => { await new Promise((r) => setTimeout(r, 1700)); return document.getElementById('jobsLine').textContent; })()");
-    assert.equal(line, 'Off · 0 Backend · 0 AI today');
-  });
-
-  await step('a browser set to "AI only" runs just the AI searches; each job still goes on its own list', async () => {
-    await d.msg({ type: 'jobsSave', patch: { scope: 'ai' } });
-    assert.deepEqual((await jobs()).searches.length > 0 && (await jobs()).searches.every((k) => !/java|software/.test(k)), true, 'only AI searches');
-    await d.msg({ type: 'jobsRescan' }); // forget today's verdicts so the same listings are read again
-    const before = mock.state.radarPosts.length;
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    const s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    assert.equal(s.lastRun.scope, 'ai');
-    const pages = mock.searchPages().filter((p) => p.t >= t0).map((p) => p.path);
-    assert.ok(pages.length > 0 && pages.every((p) => p.startsWith('/generative-ai-engineer-jobs')), pages.join(' '));
-    assert.equal(mock.state.radarPosts.length, before);
-    assert.deepEqual(await queuedIds(), [...readable, ...[51, 52, 53].map(EXPECT.idOf)].sort());
-    await d.msg({ type: 'jobsSave', patch: { scope: 'both' } });
-    await setStore({ jobsDev: null });
-  });
-
-  // The AI rating, on the fake api.groq.com (mock-naukri.mjs), with test resumes.
-  const DEV = { pause: [60, 120], searches: ['java spring boot developer', 'software engineer', 'generative ai engineer'], resume: TEST_RESUME };
-  const waitRate = async (since, ms = 90_000) => {
-    const end = Date.now() + ms;
-    let s;
-    while (Date.now() < end) {
-      s = await jobs();
-      if (!s.running && s.rating.last && s.rating.last.t >= since) return s;
-      await sleep(400);
-    }
-    throw new Error(`the rating didn't finish: ${JSON.stringify(s && s.rating)}`);
-  };
-
-  await step('AI rating: a rejected and a busy key leave work for the good key; the report retains every score', async () => {
-    await setStore({ jobsDev: DEV });
-    await d.msg({ type: 'jobsRescan' });
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    let s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    assert.equal(mock.state.groqCalls.length, 0, 'no key: Groq untouched');
-    assert.equal(s.rating.on, false);
-    assert.match(s.rating.why, /no Groq key/);
-    const waiting = s.rating.queued;
-    assert.equal(waiting, readable.length + 3);
-    // Five accounts, including a rejected key and a temporarily limited key.
-    const saved = await d.msg({ type: 'jobsSave', patch: { groqKeys: [GROQ_KEYS.bad, GROQ_KEYS.good, GROQ_KEYS.busy, GROQ_KEYS.good2, GROQ_KEYS.good3].join('\n') } });
-    assert.equal(saved.rating.keys.length, 5);
-    assert.ok(!Object.values(GROQ_KEYS).some((k) => JSON.stringify(saved).includes(k)), 'no key in the status');
-    assert.equal((await d.msg({ type: 'jobsSave', patch: { groqKeys: 'not a key' } })).error !== undefined, true, 'a typo is refused, the keys stay');
-    assert.equal((await jobs()).rating.keys.length, 5);
-    const check = await d.msg({ type: 'jobsKeyCheck' });
-    assert.equal(check.ok, true, JSON.stringify(check));
-    assert.deepEqual(check.keys.map((k) => k.msg), ['rejected', ...Array(4).fill('works (gpt-oss-20b, qwen3.8-27b)')]);
-    const t1 = Date.now();
-    assert.equal((await d.msg({ type: 'jobsRateNow' })).result.kind, 'started');
-    s = await waitRate(t1, 210000);
-    assert.equal(s.rating.queued, 0, JSON.stringify(s.rating.last));
-    assert.equal(s.rating.last.rated, waiting);
-    const successful = mock.state.groqCalls.filter(c => [GROQ_KEYS.good, GROQ_KEYS.good2, GROQ_KEYS.good3].includes(c.key));
-    assert.equal(successful.length, waiting, 'one successful score per readable eligible JD');
-    assert.equal(mock.state.payLookups.length, 0);
-    // v2: every scored job goes to the database with both scores, on the list it scores higher on.
-    const posted = mock.state.radarPosts.flatMap(p => p.openings);
-    const byId = Object.fromEntries(posted.map(o => [o.openingId, o]));
-    assert.equal(posted.length, waiting, 'every scored job is stored');
-    for (const o of posted) {
-      assert.ok(o.ai.backend >= 1 && o.ai.backend <= 100 && o.ai.ai >= 1 && o.ai.ai <= 100, JSON.stringify(o.ai));
-      assert.equal(o.ai.s, Math.max(o.ai.backend, o.ai.ai));
-    }
-    assert.ok(!JSON.stringify(mock.state.dbPosts).includes('Documented skills:'), 'the resume summaries never go to the site');
-    assert.equal(byId[EXPECT.idOf(41)].profile, 'ai');
-    assert.equal(byId[EXPECT.idOf(41)].ai.s, 85);
-    assert.equal(byId[EXPECT.idOf(11)].profile, 'ai', 'a backend search can discover AI work');
-    assert.equal(byId[EXPECT.idOf(61)].profile, 'backend');
-    assert.equal(byId[EXPECT.idOf(31)].profile, 'backend', 'a short JD was read from the correct job record');
-    assert.equal(byId[EXPECT.idOf(12)].apply, 'company');
-    assert.ok(!byId[EXPECT.idOf(6)], 'salary ceiling below 18: never sent to the LLM');
-    assert.ok(!successful.some(c => c.body.messages[0].content.includes('Company: Company 6\n')), 'no Groq call for it');
-    assert.equal(byId[EXPECT.idOf(71)].ai.s, 25, 'a MERN job is scored low, not hidden by a parser');
-    for (const n of [41, 71]) {
-      const { doc } = await d.msg({ type: 'jobsAuditDoc', id: EXPECT.idOf(n) });
-      assert.ok(successful.some(c => c.body.messages[0].content === doc.dbg.p), 'exact local prompt');
-      assert.equal(typeof JSON.parse(doc.dbg.o).backend, 'number');
-    }
-  });
-
-  await step('every key rejected: the rating pauses and says why; jobs are still found and queued; new keys resume it', async () => {
-    mock.state.groqMode = 'reject';
-    mock.state.srpExtra = [listing(54, { title: 'Java Backend Developer', tagsAndSkills: 'Java,Spring Boot,Redis' })];
-    try {
-      const t0 = Date.now();
-      await d.msg({ type: 'jobsNow' });
-      const s = await waitRun(t0);
-      const seen = JSON.stringify({ run: s.lastRun, rating: s.rating, calls: mock.state.groqCalls.filter((c) => c.t >= t0).map((c) => c.key.slice(-4)) });
-      assert.equal(s.lastRun.outcome, 'ok', seen);
-      assert.match(s.lastRun.note, /AI rating stopped: Groq rejected every key/, seen);
-      assert.equal(s.rating.on, false);
-      assert.match(s.rating.why, /^paused: Groq rejected every key/);
-      const sent = mock.state.radarPosts.flatMap((p) => p.openings).filter((o) => o.openingId === EXPECT.idOf(54));
-      assert.equal(sent.length, 0);
-      assert.ok((await queuedIds()).includes(EXPECT.idOf(54)));
-    } finally {
-      mock.state.groqMode = 'ok';
-      mock.state.srpExtra = [];
-    }
-    const again = await d.msg({ type: 'jobsSave', patch: { groqKeys: [GROQ_KEYS.good] } });
-    assert.equal(again.rating.on, true, JSON.stringify(again.rating));
-  });
-
-  await step('a key Groq answers 429 for minutes is retired for an hour; rating retries after retirement and discovery continues; Resume brings keys back at once', async () => {
-    // The rule is 5 minutes of 429 and an hour; the test knobs make it 0.4 s and 6 s.
-    await setStore({ jobsDev: { ...DEV, rate: { limitBaseMs: 50, limitStopMs: 400, retireMs: 6000 } } });
-    mock.state.groqMode = 'limit';
-    mock.state.srpExtra = [listing(56, { title: 'Java Backend Developer', tagsAndSkills: 'Java,Spring Boot,Redis' })];
-    try {
-      let t0 = Date.now();
-      await d.msg({ type: 'jobsNow' });
-      let s = await waitRun(t0);
-      const seen = JSON.stringify({ run: s.lastRun, halted: s.halted, rating: s.rating });
-      assert.equal(s.lastRun.outcome, 'ok', seen);
-      assert.equal(s.halted, null);
-      assert.ok(s.rating.retryAt, seen);
-      const hint = s.rating.keys[0];
-      // One ledger entry per key and model ("…abcd gpt-oss-20b"): the key's slots.
-      const retired = (st) => Object.entries(st.rating.today.keys).filter(([h]) => h.startsWith(hint)).map(([, k]) => k.retiredUntil || 0);
-      assert.ok(retired(s).some((t) => t > 0), JSON.stringify(s.rating.today.keys));
-      // (A job from the step before is already waiting for its rating, so the run pauses at its first page.)
-      assert.ok(!mock.state.radarPosts.flatMap((p) => p.openings).some((o) => o.openingId === EXPECT.idOf(56) && o.ai), 'nothing rated while every key is out');
-      // Still paused while the hour lasts: waking it up does nothing.
-      const callsBefore = mock.state.groqCalls.length;
-      if (s.rating.retryAt > Date.now() + 1000) {
-        await d.msg({ type: 'jobsTickNow' });
-        assert.equal(mock.state.groqCalls.length, callsBefore);
-      }
-      // The hour is over: it wakes up, clears the pause and carries on; the job is rated.
-      mock.state.groqMode = 'ok';
-      while (Date.now() < s.rating.retryAt + 300) await sleep(200);
-      await d.msg({ type: 'jobsTickNow' });
-      const ratedPosts = () => mock.state.radarPosts.flatMap((p) => p.openings).filter((o) => o.openingId === EXPECT.idOf(56) && o.ai);
-      const waitEnd = Date.now() + 90_000;
-      while (Date.now() < waitEnd && (!ratedPosts().length || (s = await jobs()).running)) await sleep(400);
-      s = await jobs();
-      assert.equal(s.halted, null, JSON.stringify({ run: s.lastRun, halted: s.halted }));
-      assert.ok(ratedPosts().length, 'rated once the key was back: the sweep carried on where it stopped');
-      assert.ok(retired(s).every((t) => t === 0));
-
-      // Retired again; Resume brings the key back at once.
-      mock.state.groqMode = 'limit';
-      mock.state.srpExtra = [listing(57, { title: 'Java Backend Developer', tagsAndSkills: 'Java,Spring Boot,Redis' })];
-      t0 = Date.now();
-      await d.msg({ type: 'jobsNow' });
-      s = await waitRun(t0);
-      assert.ok(s.rating.retryAt);
-      mock.state.groqMode = 'ok';
-      s = await d.msg({ type: 'jobsResume' });
-      assert.equal(s.halted, null);
-      assert.ok(retired(s).every((t) => t === 0), 'Resume forgets the retirement');
-    } finally {
-      mock.state.groqMode = 'ok';
-      mock.state.srpExtra = [];
-      await d.msg({ type: 'jobsResume' }); // whatever happened above, the next steps start unpaused
-      await setStore({ jobsDev: DEV }); // as the step before left it
-    }
-  });
-
-  await step("a company you add to the excluded list is dropped before the LLM (v11)", async () => {
-    const names = (await jobs()).lowPay.names;
-    try {
-      await d.msg({ type: 'jobsSave', patch: { lowPay: [...names, 'Company 12'] } });
-      const wasQueued = (await queuedIds()).includes(EXPECT.idOf(12));
-      await d.msg({ type: 'jobsRescan' });
-      const t0 = Date.now();
-      await d.msg({ type: 'jobsNow' });
-      const s = await waitRun(t0);
-      assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-      if (!wasQueued) {
-        assert.ok(!mock.state.groqCalls.some(c => c.t >= t0 && c.body.messages[0].content.includes('Company: Company 12\n')), 'no Groq call for an excluded company');
-        const { entries } = await d.msg({ type: 'jobsAudit' });
-        assert.ok(entries.some((x) => /excluded company \(company 12\)/.test(x.w || '')), 'the report says why');
-      }
-    } finally {
-      await d.msg({ type: 'jobsSave', patch: { lowPay: null, groqKeys: [] } });
-      await setStore({ jobsDev: null });
-    }
-  });
-
-  await step('a later run retries unreadable jobs and skips every completed JD', async () => {
-    await setStore({ jobsDev: DEV });
-    const pagesBefore = mock.jobPages().length;
-    const postsBefore = mock.state.radarPosts.length;
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    const s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    assert.equal(s.sweep.done, true);
-    assert.ok(mock.searchPages().some((p) => p.t >= t0), 'it read the search pages again, for anything new');
-    assert.ok(mock.jobPages().slice(pagesBefore).every(p => p.path.endsWith(EXPECT.idOf(63))), 'only the unreadable page retried');
-    assert.equal(s.lastRun.fresh, 0, 'every listing was already judged');
-    assert.equal(mock.state.radarPosts.length, postsBefore, 'nothing new to send');
-    assert.ok(s.judged >= EXPECT.keep.length + EXPECT.drop.length - EXPECT.applied.card.length, String(s.judged));
-  });
-
-  await step('Start over: your site deletes the finder\'s jobs, this browser forgets what it read, and every eligible job is discovered again', async () => {
-    const pagesBefore = mock.jobPages().length;
-    const postsBefore = mock.state.radarPosts.length;
-    const t0 = Date.now();
-    assert.ok(((await jobs()).rating.ratedKept || 0) > 0, 'there are ratings to forget');
-    const r = await d.msg({ type: 'jobsStartOver' });
-    assert.equal(r.result.kind, 'started', JSON.stringify(r.result));
-    assert.equal(mock.state.radarResets, 1, 'your site was asked to delete the finder\'s jobs');
-    const s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    assert.equal(s.lastRun.trigger, 'start over');
-    assert.ok(s.startedOver >= t0);
-    assert.equal(s.rating.ratedKept || 0, 0, 'Start fresh forgets the ratings too');
-    const opened = mock.jobPages().slice(pagesBefore).map((p) => p.path);
-    for (const id of eligible) assert.ok(opened.some((p) => p.endsWith(id)), `${id}: its JD read again`);
-    const sent = mock.state.radarPosts.slice(postsBefore).flatMap((p) => p.openings).map((o) => o.openingId);
-    assert.deepEqual(sent, []);
-    assert.deepEqual(await queuedIds(), [...readable].sort());
-    assert.equal(s.daily.kept.backend + s.daily.kept.ai, 0);
-  });
-
-  await step('Start over in your other browser: this one sees it at its next run and starts over too', async () => {
-    mock.state.finderResetAt = Date.now() + 1; // as if the other browser had just started over
-    const pagesBefore = mock.jobPages().length;
-    const postsBefore = mock.state.radarPosts.length;
-    const t0 = Date.now();
-    await d.msg({ type: 'jobsNow' });
-    const s = await waitRun(t0);
-    assert.equal(s.lastRun.outcome, 'ok', JSON.stringify(s.lastRun));
-    assert.match(s.lastRun.note, /^started over/);
-    assert.ok(mock.jobPages().length > pagesBefore, 'its JDs read again');
-    const sent = mock.state.radarPosts.slice(postsBefore).flatMap((p) => p.openings).map((o) => o.openingId);
-    assert.deepEqual(sent, []);
-    assert.deepEqual(await queuedIds(), [...readable].sort());
-    await setStore({ jobsDev: null });
   });
 
   await step("the finder's tab closed mid-run (by you, or discarded by the browser): it opens a new one and the run goes on", async () => {
@@ -1099,7 +809,7 @@ async function suite(d, mock) {
     assert.match(String(s.lastRun.note), /opened a new one/, JSON.stringify(s.lastRun));
     const sent = mock.state.radarPosts.slice(postsBefore).flatMap((p) => p.openings).map((o) => o.openingId);
     assert.deepEqual(sent, []);
-    assert.deepEqual(await queuedIds(), [...readable].sort());
+    assert.equal(s.pending, 0);
     await setStore({ jobsDev: null });
   });
 

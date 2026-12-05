@@ -101,15 +101,16 @@ test("a finder upload: known openings updated, new ones created, old ones pruned
     incoming: upload([opening('Acme', '111', { title: 'New title', ai }), opening('Fresh Co', '555')]),
     now: NOW,
   });
-  assert.deepEqual(plan.counts, { created: 1, updated: 1, tooOld: 0, removed: 0, deleted: 2 });
+  assert.deepEqual(plan.counts, { created: 1, updated: 1, tooOld: 0, removed: 0, deleted: 1 });
   const byId = Object.fromEntries(plan.openings.map((o) => [o.id, o]));
   assert.equal(byId[`acme:111:${NOW - DAY}`].title, 'New title');
   assert.equal(byId[`acme:111:${NOW - DAY}`].runs, 2);
   assert.deepEqual(byId[`acme:111:${NOW - DAY}`].ai, ai, 'the rating is stored as sent');
   assert.ok(Object.keys(byId).some((id) => id.startsWith('fresh-co:555:')));
-  assert.ok(!Object.keys(byId).some((id) => id.startsWith('old-co') || id.startsWith('ancient')), 'pruned');
+  assert.ok(Object.keys(byId).some(id => id.startsWith('old-co')));
+  assert.ok(!Object.keys(byId).some(id => id.startsWith('ancient')));
   assert.ok(byId[`radar-co:333:${NOW - 5 * DAY}`], "the radar's opening stays its 15 days");
-  assert.deepEqual(plan.writes.map((w) => w.op).sort(), ['create', 'delete', 'delete', 'update']);
+  assert.deepEqual(plan.writes.map((w) => w.op).sort(), ['create', 'delete', 'update']);
   assert.deepEqual(plan.openings.map((o) => o.openedAt), [...plan.openings.map((o) => o.openedAt)].sort((a, b) => b - a), 'newest first');
 });
 
@@ -118,7 +119,7 @@ test('a stored opening the snapshot missed is updated, never duplicated; the wri
   const plan = planFinderUpload({ current: [], found, incoming: upload([opening('Acme', '111')]), now: NOW });
   assert.deepEqual(plan.counts, { created: 0, updated: 1, tooOld: 0, removed: 0, deleted: 0 });
   assert.equal(plan.openings.length, 1);
-  const old = Array.from({ length: 50 }, (_, i) => stored(`o${i}:${i}`, NOW - 8 * DAY, { finder: 'naukri' }));
+  const old = Array.from({ length: 50 }, (_, i) => stored(`o${i}:${i}`, NOW - 90 * DAY, {}));
   const tight = planFinderUpload({ current: old, incoming: upload([opening('A', '1'), opening('B', '2')]), now: NOW, room: 12 });
   assert.equal(tight.writes.length, 12);
   assert.equal(tight.counts.deleted, 10);
@@ -129,7 +130,7 @@ test('a stored opening the snapshot missed is updated, never duplicated; the wri
   assert.deepEqual([ais.B.s, ais.B.have, ais.B.thin], [55, [], false]);
 });
 
-test('weekly finder retention follows posting time on late uploads, stored jobs and reposts', () => {
+test('permanent finder retention ignores age on late uploads, stored jobs and reposts', () => {
   const posted = NOW - 7 * DAY;
   const incoming = upload([
     opening('Six days', '1', { postedTime: posted + DAY }),
@@ -142,12 +143,9 @@ test('weekly finder retention follows posting time on late uploads, stored jobs 
     stored('legacy:6', NOW - 6 * DAY, { finder: 'naukri' }),
   ];
   const initial = planFinderUpload({ current, incoming, now: NOW });
-  assert.deepEqual(initial.openings.map(o => o.openingId).sort(), ['1', '2', '4', '6']);
-  assert.equal(initial.counts.tooOld, 1);
-  assert.equal(initial.counts.deleted, 1);
-  const retry = planFinderUpload({ current: initial.openings, incoming, now: NOW + 1 });
-  assert.deepEqual(retry.openings.map(o => o.openingId).sort(), ['1', '4', '6']);
-  assert.equal(retry.counts.tooOld, 2);
+  const retry = planFinderUpload({ current: initial.openings, incoming, now: NOW + 365 * DAY });
+  assert.deepEqual(retry.openings.map(o => o.openingId).sort(), ['1','2','3','4','5','6']);
+  assert.equal(retry.counts.deleted, 0);
 });
 
 test('every opening in one answer goes gzipped when it is large and the browser takes gzip', async () => {
