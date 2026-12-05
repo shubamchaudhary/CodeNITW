@@ -1,20 +1,10 @@
-// The Naukri finder reads search results and job descriptions in a background tab.
-// Each new listing that passes the date and experience checks waits for a Groq decision.
-// Search discovery, description retries, model scoring and tracker uploads have separate queues.
-
+// Each admitted search result goes straight to a durable upload queue.
 import { NAUKRI_ORIGIN, NAUKRI_MATCH, MIN, DAY } from './lib.js';
-import { FINDER_DAYS, withinFinderWeek } from './finder-window.js';
-import { recoveredFinderTrace } from './finder-rating.js';
 import {
-  RADAR_API_URL, RADAR_API_MATCH, SEARCHES, FINDER_LIMITS, RULES, RULES_VERSION, PROFILES, SCOPES, LOW_PAY_COMPANIES, searchUrl, searchesFor,
-  trackerDay, nextFinderRun, finderEligibility, finderOpening, mySkills, normalizeJob, htmlToText, finderSalary,
+  RADAR_API_URL, RADAR_API_MATCH, FINDER_LIMITS, RULES, SEARCHES, SCOPES, LOW_PAY_COMPANIES,
+  searchUrl, searchesFor, trackerDay, nextFinderRun, finderEligibility, finderSalary, normalizeJob,
 } from './jobs-lib.js';
-import { RATE, keyHint, profileSummary } from './rate-lib.js';
-import { SCORE_MODELS, KNOWN_MODELS } from './score-lib.js';
-import { lowPayList } from './low-pay.js';
-import { auditLoad, auditNote, auditDoc, auditSave, auditClear, auditEntries, auditDocOf } from './audit.js';
-import { loadResumes, hasGroqAccess, checkKeys, loadQueue, pruneQueue, saveQueue, startRater } from './rate.js';
-import { JOB_PROFILE } from './job-profile.js';
+import { auditLoad, auditNote, auditSave, auditEntries, auditDocOf } from './audit.js';
 
 const ext = globalThis.browser ?? globalThis.chrome;
 const S = 'jobsSettings';
@@ -24,40 +14,17 @@ const rand = (lo, hi) => Math.round(lo + Math.random() * (hi - lo));
 // The token your site hands over (api/radar.mjs finderToken).
 const PAIR_TOKEN = /^nrf1\.[A-Za-z0-9_-]{20,100}$/;
 
-// A Groq API key: one word ("gsk_…"). A model id: "openai/gpt-oss-20b".
-const KEY_SHAPE = /^[A-Za-z0-9._-]{20,200}$/;
-const MODEL_SHAPE = /^[a-z0-9][a-z0-9._/-]{2,80}$/i;
-/** Keys as typed (one per line, or separated by commas or spaces) → a list. */
-const splitKeys = (v) => (Array.isArray(v) ? v : String(v ?? '').split(/[\s,;]+/)).map((k) => String(k ?? '').trim()).filter(Boolean);
-
 function cleanSettings(s = {}) {
-  const [lo, hi] = RULES.minScoreRange;
-  const bar = Number(s.minScore);
-  const model = typeof s.rateModel === 'string' ? s.rateModel.trim() : '';
   return {
     enabled: s.enabled === true,
     token: typeof s.token === 'string' ? s.token.trim().slice(0, 300) : '',
-    extraSkills: typeof s.extraSkills === 'string' ? s.extraSkills.slice(0, 500) : '',
     scope: SCOPES.includes(s.scope) ? s.scope : 'both',
-    pairedAt: typeof s.pairedAt === 'number' ? s.pairedAt : null, // when your site last handed over the token
-    minScore: bar >= lo && bar <= hi ? Math.round(bar * 100) / 100 : RULES.minScore, // the JD match bar
-    // The AI rating: your Groq keys (kept in this browser, sent only to api.groq.com), the model,
-    // and how many Groq calls this browser may make a day.
-    groqKeys: [...new Set(splitKeys(s.groqKeys).filter((k) => KEY_SHAPE.test(k)))].slice(0, RATE.maxKeys),
-    rateModel: MODEL_SHAPE.test(model) ? model : RATE.model,
-    // The models the scores are spread over: each has its own Groq quota on every key.
-    rateModels: Array.isArray(s.rateModels) && s.rateModels.some((m) => KNOWN_MODELS.includes(m))
-      ? [...new Set(s.rateModels.filter((m) => KNOWN_MODELS.includes(m)))]
-      : [...SCORE_MODELS],
-    rateCalls: RATE.callsChoices.includes(Number(s.rateCalls)) ? Number(s.rateCalls) : RATE.callsPerDay,
-    // Companies left out on the card; null means the default list (LOW_PAY_COMPANIES).
+    pairedAt: typeof s.pairedAt === 'number' ? s.pairedAt : null,
     lowPay: Array.isArray(s.lowPay)
       ? [...new Set(s.lowPay.map((x) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean))].slice(0, 300)
       : null,
   };
 }
-const extraList = (settings) => settings.extraSkills.split(',').map((s) => s.trim()).filter(Boolean);
-
 /** Which browser this is, for the site's "last sent" line. */
 function browserName() {
   const ua = String(globalThis.navigator && navigator.userAgent);
@@ -66,40 +33,61 @@ function browserName() {
   return 'Chrome';
 }
 export async function loadSettings() { return cleanSettings((await ext.storage.local.get(S))[S]); }
-async function loadState() {
-  const st = (await ext.storage.local.get(K))[K] || {};
-  st.seen = st.seen && typeof st.seen === 'object' ? st.seen : {};
-  st.daily = st.daily || {};
-  st.runs = Array.isArray(st.runs) ? st.runs : [];
-  st.pending = Array.isArray(st.pending) ? st.pending : [];
-  st.queue = Array.isArray(st.queue) ? st.queue : []; // cards whose job pages a run didn't get to
-  st.reasons = st.reasons && typeof st.reasons === 'object' ? st.reasons : {};
-  st.unknown = st.unknown && typeof st.unknown === 'object' ? st.unknown : {};
-  // What each job's JD said, kept 3 days: a job seen again isn't opened again.
-  st.memo = st.memo && typeof st.memo === 'object' ? st.memo : {};
-  // Each job's AI rating, kept 3 days. A re-scan or new rules keep them: a rating costs money.
-  st.rated = st.rated && typeof st.rated === 'object' ? st.rated : {};
-  // What this browser has sent to your site, and what to take off
-  // it: a job read again that the rules now turn down.
-  st.onSite = st.onSite && typeof st.onSite === 'object' ? st.onSite : {};
-  st.unsend = Array.isArray(st.unsend) ? st.unsend : [];
-  return st;
+
+function listingRecord(card) {
+  const { job, years, post, pay } = card;
+  return {
+    id: job.id, title: job.title, company: job.company, location: job.location, url: job.url,
+    exp: job.expText, minYoe: years?.min, maxYoe: years?.max,
+    salary: finderSalary(job).salary || job.salaryText, payLo: pay?.lo, payHi: pay?.hi,
+    postedTime: post, posted: job.footer, tags: job.tags, snippet: job.snippet, applied: job.applied,
+    status: 'collected',
+  };
 }
 
-/** Before verdicts are forgotten (new rules, a re-scan): what they kept is on your site, so it can come off. */
-function rememberOnSite(st) {
-  const onSite = { ...(st.onSite || {}) };
-  for (const [id, m] of Object.entries(st.memo || {})) {
-    if (m && m.keep && m.o && m.pool !== false && !onSite[id]) onSite[id] = { t: m.t, company: m.o.company };
+// Carry forward accepted work from older versions, even if it waited longer than three days.
+export function migratePending(st, waiting) {
+  const jobs = new Map();
+  function add(row) {
+    const id = String(row?.id || row?.openingId || '');
+    if (!/^[A-Za-z0-9_-]{4,40}$/.test(id) || !row.url) return;
+    jobs.set(id, { ...jobs.get(id), id, title: row.title, company: row.company, url: row.url,
+      location: row.location, exp: row.exp, minYoe: row.minYoe, maxYoe: row.maxYoe,
+      salary: row.salary || row.pay?.text, payLo: row.payLo, payHi: row.payHi,
+      postedTime: row.postedTime, apply: row.apply, applyUrl: row.applyUrl,
+      tags: row.tags, snippet: row.snippet || row.jd?.slice?.(0, 400), status: 'collected' });
   }
-  return onSite;
+  for (const m of Object.values(st.memo || {})) if (m?.keep) add(m.o);
+  for (const c of st.queue || []) if (c?.job?.id) add(listingRecord(c));
+  for (const item of waiting || []) {
+    if (item?.o) add({ ...item.o, id: item.id, exp: item.job?.exp, salary: item.job?.salary, tags: item.skills });
+  }
+  for (const row of st.pending || []) add(row);
+  st.pending = [...jobs.values()];
+  st.seen = {};
+  st.sweep = null;
+  st.day = null;
+  st.parserOnly = true;
+  if (/groq|rating|model|api key/i.test(st.halted?.short || '')) st.halted = null;
+  for (const key of ['queue', 'memo', 'rated', 'unsend', 'onSite', 'rateRetryAt', 'rateStop', 'rateQueued']) delete st[key];
 }
-const MEMO_DAYS = 3;
-const FLUSH_MS = 2 * MIN; // a long run sends what it read and scored to the database every few minutes
-/** The day's AI rating tally (in st.daily, so a new day starts it again). */
-function rateCounts(daily) {
-  if (!daily.rate) daily.rate = { calls: 0, rated: { backend: 0, ai: 0 }, tokens: { input: 0, cached: 0, output: 0 }, fails: 0, last: null, keys: {} };
-  return daily.rate;
+
+async function loadState() {
+  const st = (await ext.storage.local.get(K))[K] || {};
+  if (!st.parserOnly) migratePending(st, (await ext.storage.local.get('jobsRateQ')).jobsRateQ?.items);
+  st.runs ||= [];
+  return rollDay(st, Date.now());
+}
+
+function rollDay(st, now) {
+  const day = trackerDay(now);
+  if (st.day !== day) {
+    st.day = day;
+    st.daily = { runs: 0, pages: 0, read: 0, accepted: 0, uploaded: 0 };
+    st.reasons = {};
+    st.seen = Object.fromEntries(Object.entries(st.seen).filter(([, t]) => t >= now - 3 * DAY));
+  }
+  return st;
 }
 
 /** Record how a run ended (shown in the popup and the settings page). */
@@ -109,166 +97,6 @@ function noteRun(st, run) {
   st.runs = [run, ...st.runs].slice(0, 12);
 }
 const saveState = (st) => auditSave(true, Date.now(), { [K]: st });
-
-/** A new day (4am IST) starts fresh lists; new rules (an update) forget the verdicts they made. */
-function rollDay(st, now) {
-  const day = trackerDay(now);
-  if (st.rulesVersion !== RULES_VERSION) {
-    const queue = st.rulesVersion === 9 ? st.queue.filter(c => c?.job?.id) : [];
-    st = {
-      ...st, rulesVersion: RULES_VERSION, pending: [], rated: {},
-      seen: Object.fromEntries(queue.map(c => [c.job.id, { t: now, k: 2 }])), queue, unknown: {}, reasons: {}, memo: {}, sweep: null, onSite: rememberOnSite(st),
-      daily: { ...(st.daily || {}), read: 0, kept: { backend: 0, ai: 0 } },
-    };
-  }
-  if (st.day === day) return st;
-  const cut = now - MEMO_DAYS * DAY;
-  const fresh = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, m]) => m && m.t > cut));
-  return {
-    // What it judged stays judged for 3 days (a job seen again is skipped, whatever day it is), and
-    // job pages a run didn't get to wait while they're within the 48 hours.
-    ...st, day, seen: fresh(st.seen), queue: (st.queue || []).filter((c) => c && c.job), unknown: {}, reasons: {},
-    memo: Object.fromEntries(Object.entries(st.memo).filter(([, m]) =>
-      m?.keep && m.o ? withinFinderWeek(m.o, now) : m?.t > cut)),
-    rated: fresh(st.rated),
-    onSite: Object.fromEntries(Object.entries(st.onSite).filter(([, m]) => m?.t >= now - FINDER_DAYS * DAY)),
-    pending: st.pending.filter((o) => o && o.id && now - (o.postedTime || now) < 3 * DAY),
-    daily: { runs: 0, pages: 0, jds: 0, read: 0, kept: { backend: 0, ai: 0 }, uploaded: 0 },
-  };
-}
-
-/** Whether the AI rating can run, and if not, why (for the settings page). */
-async function ratingSetup(settings, dev, st) {
-  const resumes = await loadResumes(dev);
-  const access = await hasGroqAccess();
-  let why = '';
-  if (!settings.groqKeys.length) why = 'no Groq key saved';
-  else if (!settings.rateCalls) why = 'switched off (0 calls a day)';
-  else if (((st.daily && st.daily.rate && st.daily.rate.calls) || 0) >= settings.rateCalls) why = `today's ${settings.rateCalls} Groq calls are used; it carries on tomorrow`;
-  else if (!resumes) why = "your resumes aren't in the extension yet (resume.local.json: run naukri-refresher-dev/make-job-profile.mjs)";
-  else if (!access) why = 'no access to api.groq.com yet (press Save keys on the settings page to allow it)';
-  else if (st.rateStop) why = `paused: ${st.rateStop.msg}`;
-  return { on: !why, why, resumes, access, hash: resumes ? resumes.hash : null };
-}
-
-/**
- * A problem no later run can get past by itself (every key rejected, a model Groq doesn't serve)
- * waits for you: new keys or a new model in the settings clear it. Keys at their limits don't.
- */
-function noteRater(st, problem) {
-  if (!problem || !['key', 'model'].includes(problem.kind)) return;
-  st.rateStop = { kind: problem.kind, msg: problem.msg, t: Date.now(), day: st.day };
-  notify('nr-rate', 'AI rating paused', `${problem.msg}. Eligible jobs stay queued for Groq.`);
-}
-
-// Retry rating independently of the daily Naukri sweep. The tick alarm also wakes sleeping workers.
-function scheduleRating(st, settings, rating, problem) {
-  st.rateRetryAt = null;
-  if (!st.rateQueued || !settings.groqKeys.length || !settings.rateCalls || st.rateStop) return;
-  if ((st.daily.rate?.calls || 0) >= settings.rateCalls || (problem?.kind === 'quota' && !problem.until)) {
-    const tomorrow = Date.parse(st.day + 'T04:00:00+05:30') + DAY;
-    st.rateRetryAt = Math.max(Date.now() + MIN, tomorrow);
-  } else if (rating.on) {
-    st.rateRetryAt = problem?.until || Date.now() + 10 * MIN;
-  }
-}
-
-/** What the report keeps of a verdict: the card, how far it got, the decision and its reason. */
-function auditOf(v, jd, why) {
-  const job = (v && v.job) || {};
-  return {
-    title: job.title, company: job.company, loc: job.location, exp: job.expText, sal: job.salaryText, posted: job.footer, url: job.url,
-    ...(v?.post && { postedTime: v.post }),
-    stage: jd ? 'jd' : 'card', k: 0, w: why,
-    have: null, total: null, supporting: null, match: null, score: null, rank: null,
-    ...(jd && jd.apply ? { apply: jd.apply } : {}),
-  };
-}
-
-/** Use the same model decision for the report, the profile and the tracker. */
-const onRatedFor = (st, rating, run) => (item, ai, dbg, localTrace) => {
-  const id = item.id;
-  const profile = ai.list;
-  auditNote(id, { title: item.job.title, company: item.job.company, url: item.o.url, stage: 'jd',
-    ...(item.o.postedTime && { postedTime: item.o.postedTime }),
-    pending: false, k: 1, list: profile, ai: ai.score, rel: null, aiWhy: ai.reason, backend: ai.backend, aiScore: ai.ai,
-    match: null, have: null, total: null, supporting: null, score: null, w: '', rank: ai.score, model: ai.m });
-  auditDoc(id, { jd: item.text, dbg: { ...dbg, ...localTrace, exact: true } });
-  const t = Date.now();
-  st.rated[id] = { t, h: rating.hash.finder, ai, apply: item.o.apply, applyUrl: item.o.applyUrl };
-  st.seen[id] = { t, k: 1, p: profile };
-  run.rated = (run.rated || 0) + 1;
-  st.memo[id] = { t, keep: true, profile };
-  st.daily.kept[profile] = (st.daily.kept[profile] || 0) + 1;
-  run.kept = (run.kept || 0) + 1;
-  toDb(st, dbJob(item, 'scored', ai));
-};
-
-/** A job as the site's database stores it (api/_lib/naukri-jobs.mjs). The JD goes with it every time. */
-function dbJob(item, status, ai = null) {
-  const o = item.o || {};
-  const j = item.job || {};
-  return {
-    id: item.id, title: o.title || j.title, company: o.company || j.company, location: o.location, url: o.url,
-    apply: o.apply, applyUrl: o.applyUrl, exp: j.exp, minYoe: o.minYoe, maxYoe: o.maxYoe, salary: j.salary,
-    payLo: j.pay?.lo, payHi: j.pay?.hi, postedTime: o.postedTime || item.post, rating: o.rating,
-    tags: item.skills, jd: String(item.text || '').slice(0, 12_000), status,
-    ...(ai && { score: { backend: ai.backend, ai: ai.ai, list: ai.list, reason: ai.reason, matched: ai.matched, missing: ai.missing, model: ai.m, t: ai.t } }),
-  };
-}
-
-/** Queue a job for the database: the latest state of each job wins (scored replaces pending). */
-function toDb(st, rec) {
-  st.pending = st.pending.filter((p) => p.id !== rec.id);
-  st.pending.push(rec);
-}
-
-/** A stored job (the database's pending list) → a rating queue item. */
-function itemFromDb(d) {
-  const o = {
-    openingId: d.id, title: d.title, company: d.company, location: d.location, url: d.url, apply: d.apply, applyUrl: d.applyUrl,
-    postedTime: d.postedTime || d.firstSeen, minYoe: d.minYoe, maxYoe: d.maxYoe, rating: d.rating, finder: 'naukri', source: 'naukri',
-  };
-  return {
-    joint: true, id: d.id, t: d.firstSeen || Date.now(), post: o.postedTime, o, text: d.jd || '', skills: d.tags || [],
-    job: { title: d.title, company: d.company, exp: d.exp, salary: d.salary, pay: d.payHi ? { lo: d.payLo, hi: d.payHi } : null },
-  };
-}
-
-/** Jobs the database has without a score join the queue (once a run). */
-async function recoverFromDb(st, settings, rq, rating) {
-  if (!settings.token) return 0;
-  const { status, j } = await sitePost(settings.token, { pendingJobs: true });
-  if (status !== 200 || !Array.isArray(j?.jobs)) return 0;
-  const have = new Set(rq.map((it) => it.id));
-  let n = 0;
-  for (const d of j.jobs) {
-    if (!d?.id || !d.jd || have.has(d.id)) continue;
-    const cached = st.rated[d.id];
-    if (cached && cached.h === rating.hash?.finder) continue;
-    rq.push(itemFromDb(d));
-    have.add(d.id);
-    n += 1;
-  }
-  st.recoveredFromDb = { t: Date.now(), n };
-  return n;
-}
-
-const onRatingError = (item, p, o, reason) => {
-  auditNote(item.id, { title: item.job.title, company: item.job.company, url: item.o.url, stage: 'jd', pending: true, w: reason });
-  auditDoc(item.id, { jd: item.text, dbg: { p, o, exact: true, t: Date.now() } });
-};
-
-/** The jobs still waiting for a rating, saved for the next run. */
-async function persistQueue(st, rq, rating) {
-  const items = pruneQueue(rq, { now: Date.now(), rated: st.rated, hash: rating.hash });
-  st.rateQueued = items.length;
-  await saveQueue(items, st);
-}
-
-// The rating queue of the run in progress (the settings page shows how many wait).
-let liveQueue = null;
-
 function notify(id, title, message) {
   try {
     ext.notifications.create(id, { type: 'basic', iconUrl: ext.runtime.getURL('icons/icon128.png'), title, message });
@@ -320,7 +148,7 @@ function readSearchPage() {
       // The result cards themselves
       const txt = (el) => (el && el.textContent ? el.textContent.replace(/\s+/g, ' ').trim() : '');
       const first = (root, sels) => { for (const s of sels) { const el = root.querySelector(s); if (el) return el; } return null; };
-      const cards = [...document.querySelectorAll('[data-job-id]')].slice(0, 40);
+      const cards = [...document.querySelectorAll('[data-job-id]')];
       if (cards.length) {
         out.via = 'dom';
         out.jobs = cards.map((c) => {
@@ -356,124 +184,6 @@ function readSearchPage() {
   return out;
 }
 
-// Runs inside a Naukri job page (MAIN world). Must be self-contained: it is serialized.
-function readJobPage() {
-  const out = { href: location.href, via: null, status: null, jd: null, skills: [] };
-  try {
-    const seen = new Set();
-    const currentId = location.pathname.match(/-(\d{9,})\/?$/)?.[1];
-    const pick = (v, depth) => {
-      if (!v || typeof v !== 'object' || depth > 6 || seen.has(v)) return null;
-      seen.add(v);
-      if ((v.jobId != null && currentId && String(v.jobId) !== currentId)) return null;
-      if (typeof v.description === 'string' && v.description.trim() && (v.jobId || v.title || v.keySkills)) return v;
-      for (const k of Object.keys(v).slice(0, 80)) {
-        const r = pick(v[k], depth + 1);
-        if (r) return r;
-      }
-      return null;
-    };
-    const skillsOf = (d) => {
-      const ks = d && d.keySkills;
-      const list = Array.isArray(ks) ? ks : ks && typeof ks === 'object' ? [...(ks.preferred || []), ...(ks.other || [])] : [];
-      return list.map((s) => (typeof s === 'string' ? s : (s && (s.label || s.name)) || '')).filter(Boolean).slice(0, 40);
-    };
-    const caps = Array.isArray(window.__nrJobs) ? window.__nrJobs : [];
-    let detail = null;
-    for (let i = caps.length - 1; i >= 0 && !out.jd; i--) {
-      const c = caps[i];
-      if (!c || !/\/job\//.test(c.url)) continue;
-      const capturedId = c.url.match(/\/job\/(\d{9,})(?:[/?#]|$)/)?.[1];
-      if (currentId && capturedId && currentId !== capturedId) continue;
-      if (c.status >= 400 && out.status == null) out.status = c.status;
-      const d = c.json && pick(c.json, 0);
-      if (d) { out.via = 'api'; out.status = c.status; out.jd = d.description; out.skills = skillsOf(d); detail = d; }
-    }
-    if (!out.jd) {
-      for (const name of ['_initialState', '__INITIAL_STATE__', 'initialState', '__NEXT_DATA__', '__APP_STATE__']) {
-        let d = null;
-        try { d = pick(window[name], 0); } catch { d = null; }
-        if (d) { out.via = 'state'; out.jd = d.description; out.skills = skillsOf(d); detail = d; break; }
-      }
-    }
-    // Applied to it already? Naukri's own flag on the job, or its apply button (the first one on
-    // the page, the job's own) saying "Applied".
-    const flagged = !!detail && Object.entries(detail).some(([k, v]) =>
-      (/^(?:is|has)?applied$/i.test(k) && v === true) || (/^(?:apply|application)status$/i.test(k) && /^applied$/i.test(String(v))));
-    const applyBtn = [...document.querySelectorAll('button, [id*="appl" i], [class*="appl" i]')]
-      .find((e) => /^\W*(?:apply|applied|already\s+applied|apply on company site|i am interested|interested)\W*$/i.test((e.textContent || '').trim()));
-    out.applied = flagged || !!(applyBtn && /^\W*(?:already\s+)?applied\W*$/i.test(applyBtn.textContent.trim()));
-    // How you apply: on Naukri ("Apply"), or on the company's own site ("Apply on company site"),
-    // and that site's link when the page has it: in the job's data (a field naming apply,
-    // redirect, career or company with a link off Naukri), or as the button's own link. Read, never
-    // clicked: a click could count as an application on Naukri.
-    const offNaukri = (u) => {
-      try {
-        const x = new URL(String(u), location.href);
-        return /^https?:$/.test(x.protocol)
-          && !/(?:^|\.)(?:naukri\.com|naukimg\.com|ambitionbox\.com|google\.com|googleapis\.com|gstatic\.com|facebook\.com|linkedin\.com|twitter\.com|x\.com|instagram\.com|youtube\.com|whatsapp\.com)$/i.test(x.hostname)
-          && !/\.(?:png|jpe?g|gif|svg|webp|ico|css|js|pdf)$/i.test(x.pathname) ? x.href : null;
-      } catch { return null; }
-    };
-    let applyUrl = null;
-    const applyKeys = [];
-    if (detail) {
-      const seen2 = new Set();
-      const scan = (v, depth, key) => {
-        if (!v || depth > 4) return;
-        if (typeof v === 'string') {
-          // Only fields that are about APPLYING (a redirect or external apply link). Not "website" or
-          // "career": every job carries its company's homepage under such a field.
-          if (/apply.?(?:redirect|url|link)|redirect.?(?:url|link)|external.?(?:apply|url|link)/i.test(key)) {
-            applyKeys.push(key);
-            if (!applyUrl) applyUrl = offNaukri(v);
-          }
-          return;
-        }
-        if (typeof v !== 'object' || seen2.has(v)) return;
-        seen2.add(v);
-        for (const k of Object.keys(v).slice(0, 150)) scan(v[k], depth + 1, k);
-      };
-      scan(detail, 0, '');
-    }
-    const btnText = applyBtn ? applyBtn.textContent.trim() : '';
-    if (!applyUrl && applyBtn) {
-      const a = applyBtn.closest('a[href]') || applyBtn.querySelector('a[href]');
-      if (a) applyUrl = offNaukri(a.getAttribute('href'));
-    }
-    const companyFlag = !!detail && Object.entries(detail).some(([k, v]) => v === true && /^(?:is)?(?:external|companysite|redirect)(?:apply|job|url)?$/i.test(k));
-    // The button decides: "Apply on company site" or plain "Apply". Only a page with no readable
-    // button falls back on the job's data (a redirect link, or an external-apply flag).
-    const byButton = /company\s*site/i.test(btnText) ? 'company' : /^\W*apply(?:\s+now)?\W*$/i.test(btnText) ? 'naukri' : null;
-    out.apply = byButton || (applyUrl || companyFlag ? 'company' : null);
-    if (out.apply !== 'company') applyUrl = null; // a Naukri-apply job has no company-site link to keep
-    out.applyUrl = applyUrl;
-    out.applyInfo = { button: btnText.slice(0, 40), keys: [...new Set(applyKeys)].slice(0, 12), link: applyUrl ? new URL(applyUrl).hostname : null };
-    if (!out.jd) {
-      // The page itself: the JD block and its "Key Skills" chips.
-      for (const sel of ['[class*="dang-inner-html"]', '[class*="job-desc"]', '[class*="JDC"]', '[class*="jobDescription"]', 'section.job-desc', '#job_description', '.jd-desc']) {
-        const el = document.querySelector(sel);
-        if (el && el.innerText && el.innerText.trim().length > 0) { out.via = 'dom'; out.jd = el.innerHTML; break; }
-      }
-      if (out.jd) {
-        const chips = [...document.querySelectorAll('[class*="key-skill"] a, [class*="key-skill"] span, [class*="keySkill"] a, [class*="keySkill"] span')]
-          .map((e) => (e.textContent || '').trim()).filter((t) => t && t.length <= 60);
-        out.skills = [...new Set(chips)].slice(0, 40);
-      }
-    }
-    if (out.jd) out.jd = String(out.jd).slice(0, 30000);
-    const body = document.body ? document.body.innerText.slice(0, 4000) : '';
-    const visible = (el) => !!el && el.offsetWidth > 20 && el.offsetHeight > 20 && getComputedStyle(el).visibility !== 'hidden';
-    const challenge = [...document.querySelectorAll('iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"], #px-captcha, iframe[src*="challenge"]')].some(visible);
-    out.captcha = challenge || /verify (?:that )?you are (?:a )?human|are you a robot|unusual traffic|access denied|request blocked/i.test(body);
-    out.loginWall = /\/nlogin\//.test(location.pathname);
-    out.closed = !out.jd && /job (?:has )?expired|no longer (?:available|accepting)|this job is (?:closed|no longer)/i.test(body);
-  } catch (e) {
-    out.error = String(e && e.message).slice(0, 120);
-  }
-  return out;
-}
-
 async function readIn(tabId, func) {
   try {
     const res = await ext.scripting.executeScript({ target: { tabId }, world: 'MAIN', func });
@@ -486,7 +196,6 @@ async function readIn(tabId, func) {
 /** Navigate the finder's tab to a page; `ready(r, waited)` says when what it read is enough. */
 async function loadPage(tabId, url, prevHref, func, ready) {
   const want = new URL(url);
-  const wantedId = want.pathname.match(/-(\d{9,})\/?$/)?.[1];
   try { await ext.tabs.update(tabId, { url }); } catch { return { gone: true }; } // the tab was closed
   const t0 = Date.now();
   let last = null;
@@ -505,9 +214,6 @@ async function loadPage(tabId, url, prevHref, func, ready) {
       if (r.loginWall) return r;
       continue; // still the previous page
     }
-    if (wantedId && !new URL(r.href).pathname.endsWith(wantedId) && !new URL(r.href).pathname.endsWith(wantedId + '/')) {
-      return r.loginWall || r.closed || r.captcha ? { ...r, jd: null } : { href: r.href, jd: null, error: 'redirected to another listing' };
-    }
     last = r;
     const waited = Date.now() - t0;
     if (ready(r, waited)) return r;
@@ -524,14 +230,6 @@ const loadSearch = (tabId, url, prevHref) => loadPage(tabId, url, prevHref, read
   return !!(r.empty && waited > 4_000);
 });
 
-/** One job's own page and its JD. */
-const loadJob = (tabId, url, prevHref) => loadPage(tabId, url, prevHref, readJobPage, (r, waited) => {
-  if (r.jd && (r.via === 'api' || r.via === 'state' || waited > 3_000)) return true;
-  return !!(r.captcha || r.loginWall || r.closed || (r.status && r.status >= 400));
-});
-
-// ---------------------------------------------------------------- one run
-
 let running = false;
 
 export function keepAlive() {
@@ -545,69 +243,6 @@ async function hasAccess() {
     ext.permissions.contains({ origins: [RADAR_API_MATCH] }).catch(() => false),
   ]);
   return { naukri, site };
-}
-
-/** A finder request to your site that answers JSON: → { status, j } ({ status: 0 } when unreachable). */
-async function sitePost(token, body) {
-  try {
-    const res = await fetch(RADAR_API_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ finder: 'naukri', ...body }),
-    });
-    return { status: res.status, j: await res.json().catch(() => null) };
-  } catch (e) {
-    return { status: 0, err: e && e.message };
-  }
-}
-
-/** When you last started over (in any browser), as your site remembers it: 0 when it doesn't say. */
-async function finderSiteState(token) {
-  const { status, j } = await sitePost(token, { state: true });
-  return status === 200 && j?.finder === true ? j : null;
-}
-
-// The previous server pruned jobs after three days. Replay surviving decisions once it supports a week.
-export async function recoverFinderWeek(st, site, now, readDoc = auditDocOf) {
-  if (site?.keepDays !== FINDER_DAYS || st.recoveredDays === FINDER_DAYS) return;
-  const queued = new Set([...st.pending, ...st.unsend].map(o => o.openingId));
-  for (const { keep, o } of Object.values(st.memo)) {
-    if (keep && o?.ai?.v >= 5 && !o.ai.rej && !queued.has(o.openingId) && withinFinderWeek(o, now)) {
-      const doc = await readDoc(o.openingId);
-      const dbg = recoveredFinderTrace(o, doc?.dbg);
-      st.pending.push(dbg ? { ...o, dbg } : o);
-      queued.add(o.openingId);
-    }
-  }
-  st.recoveredDays = FINDER_DAYS;
-}
-
-/** "Start over": your site deletes every job the finder put there, both lists. */
-async function siteReset(token) {
-  const { status, j, err } = await sitePost(token, { reset: true });
-  if (status === 200 && j && j.finder === true && Number(j.resetAt) > 0) return { ok: true, deleted: Number(j.deleted) || 0, resetAt: Number(j.resetAt) };
-  if (status === 401) return { ok: false, short: 'site token rejected' };
-  if (status === 0) return { ok: false, short: `could not reach your site (${err})` };
-  return { ok: false, short: status === 400 ? "your site doesn't know Start over yet (deploy the site changes)" : `your site answered HTTP ${status}` };
-}
-
-/**
- * Forget everything this browser read, as if the finder were new: the next run reads every listing
- * of the last 48 hours again, opens every good-looking JD, and sends what fits. Ratings from the
- * last 3 days stay (same job, same resume, same rating), and so do the day's run log and caps.
- */
-function freshStart(st, resetAt, { ratings = false } = {}) {
-  // st.pending (jobs on their way to the database) is kept: what was read is never lost.
-  Object.assign(st, { seen: {}, memo: {}, queue: [], sweep: null, onSite: {}, unsend: [], reasons: {}, unknown: {}, rateQueued: 0, rateRetryAt: null });
-  if (ratings) st.rated = {}; // "Start fresh": rated again too (company pay lookups are kept)
-  st.resetSeen = resetAt;
-  st.startedOver = Date.now();
-  const kept = st.daily.kept || (st.daily.kept = {});
-  kept.backend = 0;
-  kept.ai = 0;
-  st.daily.read = 0;
-  st.daily.pages = 0; // a fresh start gets the whole day's page caps for its sweep
-  st.daily.jds = 0;
 }
 
 /** Ask the site whether it knows the finder; writes nothing. */
@@ -645,57 +280,35 @@ async function upload(token, jobs, summary) {
   }
 }
 
-/**
- * Sends st.pending to your site in batches, with the jobs to take off it (st.unsend). A job that
- * changed while its batch was on the way (a rating came back) stays for the next batch.
- * → { ok } or upload()'s failure.
- */
-async function sendPending(st, token, summary, onSent) {
-  st.pending = st.pending.filter((o) => o && o.id && (!o.status || o.status === 'pending' || o.status === 'scored'));
-  st.unsend = [];
+// Remove only acknowledged IDs. A crash between commit and checkpoint safely repeats the upsert.
+async function sendPending(st, token, summary, run) {
+  await auditLoad();
   while (st.pending.length) {
     const batch = st.pending.slice(0, FINDER_LIMITS.uploadMax);
-    const u = await upload(token, batch, summary);
-    if (!u.ok) return u;
-    const sent = new Set(batch);
-    st.pending = st.pending.filter((o) => !sent.has(o));
-    const t = Date.now();
-    for (const o of batch) {
-      if (o.status === 'scored') st.onSite[o.id] = { t, company: o.company };
-      auditNote(o.id, { sent: o.status === 'scored' ? 1 : 0, sentAt: t, ...(o.postedTime && { postedTime: o.postedTime }) });
+    const result = await upload(token, batch, summary);
+    if (!result.ok || result.saved !== batch.length) {
+      st.retryAt = Date.now() + 2 * MIN;
+      await saveState(st);
+      return result.ok ? { ok: false, short: 'Incomplete upload. The batch is queued for retry.' } : result;
     }
-    onSent(batch.filter((o) => o.status === 'scored').length);
+    st.pending.splice(0, batch.length);
+    for (const job of batch) auditNote(job.id, { sent: 1, pending: false, w: '', sentAt: Date.now() });
+    if (run) run.uploaded += batch.length;
+    st.daily.uploaded += batch.length;
+    st.retryAt = null;
+    await saveState(st);
   }
   return { ok: true };
-}
-
-/** A job your site has that the rules now turn down: taken off it with the next upload. */
-function unlist(st, id) {
-  st.pending = st.pending.filter((o) => o.openingId !== id);
-  const on = st.onSite[id];
-  if (!on) return;
-  delete st.onSite[id];
-  if (!st.unsend.some((r) => r.openingId === id)) st.unsend.push({ company: on.company, openingId: id });
 }
 
 async function halt(st, short, msg, until = null) {
   st.halted = { short, msg, t: Date.now(), ...(until ? { until } : {}) };
   st.plan = null;
   await saveState(st);
-  // Paused until a time (every Groq key retired): it wakes up by itself then. Otherwise you press Resume.
   if (until) await ext.alarms.create('jobs', { when: until + 5000 });
   else await ext.alarms.clear('jobs');
   notify('nr-jobs', 'Job finder paused', `${msg}.`);
 }
-
-/** Test knobs (jobsDev.rate): shorter waits for the 429 rule, so a test needn't sit through 5 minutes and an hour. */
-const raterKnobs = (dev) => (dev && dev.rate && typeof dev.rate === 'object' ? { limitBaseMs: dev.rate.limitBaseMs, limitStopMs: dev.rate.limitStopMs, retireMs: dev.rate.retireMs } : {});
-
-/** Every key's retirement forgotten (you pressed Resume): they're tried again at once. */
-function unretireKeys(st) {
-  for (const k of Object.values((st.daily && st.daily.rate && st.daily.rate.keys) || {})) k.retiredUntil = 0;
-}
-
 async function closeTab(st) {
   const t = st.tab;
   st.tab = null;
@@ -727,7 +340,7 @@ const CHECK = (r) => ({
 async function findJobs(trigger) {
   const settings = await loadSettings();
   const access = await hasAccess();
-  let st = rollDay(await loadState(), Date.now());
+  let st = await loadState();
   if (!access.naukri || !access.site) return { kind: 'setup', short: 'needs access', msg: 'allow access to naukri.com and your site in the popup' };
   if (!settings.token) return { kind: 'setup', short: 'not connected to your site', msg: "open your site's Job tracker in this browser (signed in) and it connects by itself" };
   if (st.halted) return { kind: 'halted', short: st.halted.short };
@@ -739,17 +352,14 @@ async function findJobs(trigger) {
   // Test knob (the end-to-end tests only): shorter pauses and fewer searches.
   const dev = (await ext.storage.local.get('jobsDev')).jobsDev || {};
   const mine = searchesFor(settings.scope); // this browser's searches: both lists, or its account's
-  const lowPay = settings.lowPay ? lowPayList(settings.lowPay) : undefined; // excluded companies (yours, or the default list)
   const searches = Array.isArray(dev.searches) ? mine.filter((s) => dev.searches.includes(s.k)) : mine;
   const pause = () => sleep(Array.isArray(dev.pause) ? rand(dev.pause[0], dev.pause[1]) : rand(FINDER_LIMITS.pauseMin, FINDER_LIMITS.pauseMax));
   const run = { t: started, trigger, scope: settings.scope, pages: 0, jds: 0, read: 0, kept: 0, fresh: 0, uploaded: 0, rated: 0, outcome: 'ok', note: '' };
-  st.daily.kept ||= { backend: 0, ai: 0 };
+
   let outcome = null;
   let prevHref = null;
-  const attemptedJds = new Set();
-  const budget = () => run.pages < FINDER_LIMITS.pagesPerRun && (st.daily.pages || 0) < FINDER_LIMITS.pagesPerDay
+  const budget = () => run.pages < FINDER_LIMITS.pagesPerRun
     && Date.now() - started < FINDER_LIMITS.runMinutes * MIN;
-  const jdBudget = () => budget() && (st.daily.jds || 0) < FINDER_LIMITS.jdPerDay;
   let reopened = 0;
   // The finder's tab: opened when there's none, and again when the one it had is gone (closed by you,
   // or discarded by the browser), so a closed tab never ends a run.
@@ -757,7 +367,7 @@ async function findJobs(trigger) {
     if (st.tab) {
       try { await ext.tabs.get(st.tab.tabId); } catch { st.tab = null; reopened += 1; run.note = `the finder tab was closed: opened a new one (${reopened})`; }
     }
-    if (!st.tab) { st.tab = await openTab('about:blank'); prevHref = null; await persistQueue(st, rq, rating); }
+    if (!st.tab) { st.tab = await openTab('about:blank'); prevHref = null; await saveState(st); }
     return st.tab.tabId;
   };
   // Loads a page, opening a new tab and trying again if the tab goes missing (3 times a run at most).
@@ -771,158 +381,26 @@ async function findJobs(trigger) {
     }
   };
 
-  // The AI rating: each job sent waits in `rq` with its JD text, and the rater (started once the
-  // site check passes) works through them while the sweep goes on.
   await auditLoad();
-  const rating = await ratingSetup(settings, dev, st);
-  if (rating.hash?.finder && st.finderHash !== rating.hash.finder) {
-    for (const [id, cached] of Object.entries(st.rated)) {
-      if (cached.h !== rating.hash.finder) delete st.seen[id];
-    }
-    st.finderHash = rating.hash.finder;
-  }
-  const rq = pruneQueue(await loadQueue(), { now: Date.now(), rated: st.rated, hash: rating.hash });
-  liveQueue = rq;
-  let rater = null;
-
-  const awaitingRating = new Set(rq.map(item => item.id));
-  const reject = (id, card, why, detail = null) => {
-    // Age is an admission rule. Rediscovering an older card must preserve its verdict or queued JD.
-    if (why === 'posted over a day ago' && (st.memo[id]?.keep || st.onSite[id] || awaitingRating.has(id))) return;
-    auditNote(id, { ...auditOf(card, detail, why), pending: false, ai: null, list: null, sent: 0 });
-    st.seen[id] = { t: Date.now(), k: 0, w: why };
-    st.memo[id] = { t: Date.now(), keep: false, why };
-    st.reasons[why] = (st.reasons[why] || 0) + 1;
-    unlist(st, id);
-  };
-
-  // Open one card's job page, read its JD, decide. False when the run has to stop.
-  const openJd = async (card) => {
-    const id = card.job.id;
-    attemptedJds.add(id);
-    await pause();
-    const r = await loadIn(loadJob, card.job.url);
-    if (r && r.href) prevHref = r.href;
-    run.pages += 1;
-    run.jds += 1;
-    st.daily.pages = (st.daily.pages || 0) + 1;
-    st.daily.jds = (st.daily.jds || 0) + 1;
-    if (r.gone) { st.tab = null; run.note = 'the finder tab was closed'; return false; }
-    if (r.offsite || r.loginWall) { outcome = LOGIN; return false; }
-    if (!r.jd && (r.captcha || [403, 406, 429].includes(r.status))) { outcome = CHECK(r); return false; }
-    const now = Date.now();
-    const completed = () => { st.queue.splice(st.queue.indexOf(card), 1); return true; };
-    if (r.applied) {
-      reject(id, card, 'you applied on Naukri', { applied: true });
-      return completed();
-    }
-    if (r.closed || (!r.jd && [404, 410].includes(r.status))) { reject(id, card, 'job closed', { closed: true }); return completed(); }
-    const text = htmlToText(r.jd);
-    if (text.trim()) {
-      const skills = Array.isArray(r.skills) ? r.skills : [];
-      if (!st.jdSample || st.jdSample.reader || now - st.jdSample.t > 6 * 3600_000) {
-        st.jdSample = { t: now, url: card.job.url, via: r.via, chars: text.length, keySkills: skills.slice(0, 20), apply: r.apply || null, applyInfo: r.applyInfo || null, start: text.slice(0, 600) };
-      }
-      const o = finderOpening(card, r, now);
-      const { salary, pay } = finderSalary(card.job);
-      const item = { joint: true, id, t: now, post: card.post, o, text,
-        skills: (skills.length ? skills : card.job.tags).slice(0, 24),
-        job: { title: o.title, company: o.company, exp: card.job.expText, salary, pay } };
-      rq.push(item);
-      toDb(st, dbJob(item, 'pending'));
-      awaitingRating.add(id);
-      auditNote(id, { ...auditOf(card, r, 'waiting for Groq'), pending: true, ai: null, list: null, sent: 0 });
-      auditDoc(id, { jd: text, dbg: null });
-      return completed();
-    }
-    st.jdSample = { t: now, url: card.job.url, reader: { ...r, jd: undefined } };
-    auditNote(id, { ...auditOf(card, r, 'waiting to retry unreadable JD'), pending: true });
-    return true;
-  };
-
-  // Send what was kept so far (also anything a failed upload left behind), so a long run's jobs
-  // reach your site as it goes. False when the site refused it; a passing failure waits for later.
-  let refused = false;
-  let flushed = Date.now();
-  const flush = async () => {
+  const queued = new Set(st.pending.map(j => j.id));
+  let flushed = 0;
+  async function flush() {
     flushed = Date.now();
-    await auditSave();
-    if ((!st.pending.length && !st.unsend.length) || refused) return !refused;
-    const summary = {
-      ranAt: new Date(started).toISOString(), seconds: Math.round((Date.now() - started) / 1000), trigger,
-      pages: run.pages, jds: run.jds, read: run.read, kept: run.kept, rated: run.rated, day: st.day, scope: settings.scope, browser: browserName(),
-      keptToday: st.daily.kept, rating: rating.on ? settings.rateModels.join(' + ') : null, version: ext.runtime.getManifest().version,
-    };
-    const u = await sendPending(st, settings.token, summary, (n) => {
-      run.uploaded += n;
-      st.daily.uploaded = (st.daily.uploaded || 0) + n;
-    });
-    if (!u.ok) {
-      run.note = `upload failed: ${u.short}`;
-      if (u.transient) return true;
-      refused = true;
-      outcome = outcome || { short: u.short, msg: `your site refused the upload (${u.short})` };
-      return false;
-    }
-    if (/^upload failed/.test(run.note)) run.note = '';
-    await saveState(st);
-    return true;
-  };
-
-  // Retry an unreadable page at most once in this stretch. Other listings can proceed.
-  const readQueue = async () => {
-    let processed = 0;
-    while (jdBudget()) {
-      const index = st.queue.findIndex(c => !attemptedJds.has(c.job.id));
-      if (index < 0) break;
-      if (!await openJd(st.queue[index])) return false;
-      if (++processed % 10 === 0) await persistQueue(st, rq, rating);
-    }
-    await persistQueue(st, rq, rating);
-    return true;
-  };
+    const summary = { trigger, day: st.day, scope: settings.scope, browser: browserName(),
+      version: ext.runtime.getManifest().version, read: run.read, kept: run.kept, pages: run.pages };
+    const result = await sendPending(st, settings.token, summary, run);
+    if (!result.ok) run.note = 'Upload queued for retry. ' + result.short;
+    if (result.short === 'site token rejected') outcome = result;
+  }
 
   try {
-    // Is the site ready? Checked once a day, and before anything is ever uploaded.
     if (st.siteOkDay !== st.day) {
-      const c = await siteCheck(settings.token);
-      if (!c.ok) {
-        run.outcome = c.transient ? 'error' : 'paused';
-        run.note = c.short;
-        noteRun(st, run);
-        st.lock = null;
-        if (c.transient) { await saveState(st); return { kind: 'transient', short: c.short, msg: c.msg }; }
-        await halt(st, c.short, c.msg);
-        return { kind: 'halted', short: c.short, msg: c.msg };
-      }
-      st.siteOkDay = st.day;
+      const check = await siteCheck(settings.token);
+      if (!check.ok && !check.transient) {
+        outcome = check;
+      } else if (check.ok) st.siteOkDay = st.day;
     }
-
-    // Started over since (in this browser or in your other one)? Your site no longer has what this
-    // browser sent, so it forgets what it read too, and this sweep reads everything again.
-    const site = await finderSiteState(settings.token);
-    const resetAt = Number(site?.resetAt) || 0;
-    if (resetAt > (st.resetSeen || 0)) {
-      freshStart(st, resetAt, { ratings: true });
-      awaitingRating.clear();
-      await auditClear();
-      rq.length = 0;
-      run.note = 'started over: reading every listing of the last day again';
-      await persistQueue(st, rq, rating);
-    }
-    // Jobs the database holds without a score (this browser lost its queue, or the other browser
-    // read them): they join the queue, so nothing read is ever lost.
-    await recoverFromDb(st, settings, rq, rating);
-    for (const it of rq) awaitingRating.add(it.id);
-
-    // The rating runs alongside the sweep (it only talks to api.groq.com, never to Naukri).
-    if (rating.on) {
-      rater = startRater(rq, {
-        keys: settings.groqKeys, model: settings.rateModel, models: settings.rateModels, resumes: rating.resumes, callsPerDay: settings.rateCalls,
-        counts: rateCounts(st.daily), onRated: onRatedFor(st, rating, run), onRatingError, ...raterKnobs(dev),
-      });
-    }
-
+    if (!outcome) await flush();
     // The sweep: every page of every search, a page of each in turn, so wherever a run stops every
     // search got its share. A run carries on where the last one stopped; once every search has run
     // out of pages the sweep is complete, and the next run starts a new one (for what's new since).
@@ -932,104 +410,86 @@ async function findJobs(trigger) {
     }
     const sw = st.sweep;
     let unreadable = 0;
-    // Job pages an earlier run didn't get to come first.
-    if (await readQueue()) {
-      outer: for (;;) {
-        const open = searches.filter((s) => !sw.over[s.k]).sort((a, b) => (sw.next[a.k] || 1) - (sw.next[b.k] || 1));
-        if (!open.length) { sw.done = true; sw.finished = Date.now(); break; } // every search read to the end
-        for (const s of open) {
-          if (!budget() || !jdBudget()) {
-            // A stretch's own cap: it rests, then carries on. The day's cap: tomorrow's run carries on.
-            run.capped = (st.daily.pages || 0) >= FINDER_LIMITS.pagesPerDay || (st.daily.jds || 0) >= FINDER_LIMITS.jdPerDay ? 'day' : 'stretch';
-            run.note = run.note || (run.capped === 'day' ? "stopped at the day's page cap; tomorrow's run carries on" : 'stopped at its time or page cap; it carries on after a short rest');
+
+    outer: while (!outcome) {
+      const open = searches.filter((s) => !sw.over[s.k]).sort((a, b) => (sw.next[a.k] || 1) - (sw.next[b.k] || 1));
+      if (!open.length) { sw.done = true; sw.finished = Date.now(); break; } // every search read to the end
+      for (const s of open) {
+
+        if (!budget()) {
+          run.capped = 'stretch';
+          run.note ||= 'Continuing after a short rest';
+          break outer;
+        }
+        if (run.pages > 0) await pause();
+        const page = sw.next[s.k] || 1;
+        const url = searchUrl(s.k, page);
+        const r = await loadIn(loadSearch, url);
+        if (r && r.href) prevHref = r.href;
+        run.pages += 1;
+        sw.pages += 1;
+        st.daily.pages = (st.daily.pages || 0) + 1;
+        if (r.gone) { st.tab = null; run.note = 'the finder tab was closed'; break outer; }
+        if (r.offsite || r.loginWall) { outcome = LOGIN; break outer; }
+        const jobs = Array.isArray(r.jobs) ? r.jobs : [];
+        if (!jobs.length && (r.captcha || [403, 406, 429].includes(r.status))) { outcome = CHECK(r); break outer; }
+        if (!jobs.length) {
+          if (r.empty || (r.via === 'api' && r.status === 200)) { sw.over[s.k] = true; continue; } // no (more) results
+          unreadable += 1;
+          st.sample = { t: Date.now(), url, reader: { ...r, jobs: undefined } };
+          if (unreadable >= 3) {
+            outcome = { short: 'could not read Naukri results', msg: "Naukri's search page didn't show results the finder can read (3 pages in a row). It may have changed; see the finder settings' last-page details" };
             break outer;
           }
-          if (run.pages > 0) await pause();
-          const page = sw.next[s.k] || 1;
-          const url = searchUrl(s.k, page);
-          const r = await loadIn(loadSearch, url);
-          if (r && r.href) prevHref = r.href;
-          run.pages += 1;
-          sw.pages += 1;
-          st.daily.pages = (st.daily.pages || 0) + 1;
-          if (r.gone) { st.tab = null; run.note = 'the finder tab was closed'; break outer; }
-          if (r.offsite || r.loginWall) { outcome = LOGIN; break outer; }
-          const jobs = Array.isArray(r.jobs) ? r.jobs : [];
-          if (!jobs.length && (r.captcha || [403, 406, 429].includes(r.status))) { outcome = CHECK(r); break outer; }
-          if (!jobs.length) {
-            if (r.empty || (r.via === 'api' && r.status === 200)) { sw.over[s.k] = true; continue; } // no (more) results
-            unreadable += 1;
-            st.sample = { t: Date.now(), url, reader: { ...r, jobs: undefined } };
-            if (unreadable >= 3) {
-              outcome = { short: 'could not read Naukri results', msg: "Naukri's search page didn't show results the finder can read (3 pages in a row). It may have changed; see the finder settings' last-page details" };
-              break outer;
-            }
-            continue; // retry an unreadable search page before advancing its cursor
-          }
-          unreadable = 0;
-          if (!st.sample || st.sample.reader || Date.now() - st.sample.t > 6 * 3600_000) {
-            st.sample = { t: Date.now(), url, via: r.via, total: r.total, first: jobs[0] };
-          }
-          // Past its last page a search may show that page again: the same listings mean the end.
-          const sig = `${normalizeJob(jobs[0] || {}).id}|${normalizeJob(jobs[jobs.length - 1] || {}).id}`;
-          if (page > 1 && sw.sig[s.k] === sig) { sw.over[s.k] = true; await saveState(st); continue; }
-          sw.sig[s.k] = sig;
-
-          // The cards: what looks right waits for its job page to be read.
-          let fresh = 0;
-          const now = Date.now();
-          for (const raw of jobs) {
-            const id = normalizeJob(raw || {}).id;
-            if (!id || st.seen[id]) continue;
-            fresh += 1;
-            run.read += 1;
-            st.daily.read = (st.daily.read || 0) + 1;
-            const c = finderEligibility(raw, now, { lowPay });
-            if (!c.keep) { reject(id, c, c.why); continue; }
-            if (awaitingRating.has(id)) { st.seen[id] = { t: now, k: 2 }; continue; }
-            const cached = st.rated[id];
-            if (cached && cached.h === rating.hash?.finder && cached.ai?.list) {
-              // Scored already (the same job, the same resumes): it's in the database; nothing to do.
-              st.seen[id] = { t: now, k: 1, p: cached.ai.list };
-              continue;
-            }
-            st.seen[id] = { t: now, k: 2 };
-            auditNote(id, { ...auditOf(c, null, 'waiting for job description'), pending: true, ai: null, list: null, sent: 0 });
-            st.queue.push({ ...c, t: Date.now() });
-          }
-          run.fresh += fresh;
-          // This search is read to the end when its results run out: Naukri's own total reached, or a
-          // short page when it gives none (or the safety cap on one search).
-          const total = Number(r.total) || 0;
-          if ((total ? page * 20 >= total : jobs.length < 20) || page >= FINDER_LIMITS.pagesPerSearch) sw.over[s.k] = true;
-          else sw.next[s.k] = page + 1;
-          await saveState(st); // progress survives a stopped worker
-          if (!(await readQueue())) break outer;
-          if (Date.now() - flushed > FLUSH_MS && !(await flush())) break outer;
+          continue; // retry an unreadable search page before advancing its cursor
         }
+        unreadable = 0;
+        if (!st.sample || st.sample.reader || Date.now() - st.sample.t > 6 * 3600_000) {
+          st.sample = { t: Date.now(), url, via: r.via, total: r.total, first: jobs[0] };
+        }
+
+        // Some searches redirect past their final page. Compare every ID so overlapping pages
+        // with different middle results are still collected.
+        const sig = jobs.map(raw => normalizeJob(raw).id).join('|');
+        if (page > 1 && sw.sig[s.k] === sig) { sw.over[s.k] = true; continue; }
+        sw.sig[s.k] = sig;
+        const now = Date.now();
+        for (const raw of jobs) {
+          const card = finderEligibility(raw, now);
+          const job = card.job;
+          const id = job.id;
+          if (!id || st.seen[id] || queued.has(id)) continue;
+          run.read++;
+          st.daily.read++;
+          const entry = { title: job.title, company: job.company, url: job.url, loc: job.location,
+            exp: job.expText, sal: job.salaryText, posted: job.footer, postedTime: card.post,
+            stage: 'card', k: Number(card.keep), sent: 0, pending: card.keep, ai: null, list: null,
+            match: null, score: null, w: card.keep ? 'waiting for upload' : card.why };
+          if (!card.keep) {
+            st.reasons[card.why] = (st.reasons[card.why] || 0) + 1;
+            auditNote(id, entry);
+            continue;
+          }
+          st.seen[id] = now;
+          queued.add(id);
+          st.pending.push(listingRecord(card));
+          auditNote(id, entry);
+          st.daily.accepted++;
+          run.kept++;
+          run.fresh++;
+        }
+        sw.next[s.k] = page + 1;
+        await saveState(st);
+        if (!st.retryAt || Date.now() >= st.retryAt) {
+          if (st.pending.length >= FINDER_LIMITS.uploadMax || Date.now() - flushed >= 30_000) await flush();
+        }
+        if (outcome) break outer;
       }
     }
-  } catch (e) {
-    if (rater) await rater.stop();
-    await auditSave(true);
-    await persistQueue(st, rq, rating);
-    throw e;
   } finally {
     await closeTab(st);
   }
-
-  // The sweep is over (or stopped): the rater gets a few more minutes for what's still waiting.
-  if (rater) {
-    const left = (FINDER_LIMITS.lockTtlMin - 5) * MIN - (Date.now() - started);
-    await rater.drain(Math.max(0, Math.min(RATE.drainMs, left)));
-    noteRater(st, rater.problem);
-    if (rater.problem && !run.note) run.note = `AI rating stopped: ${rater.problem.msg}`;
-  }
-  await flush(); // what's left
-  await auditSave(true);
-  await persistQueue(st, rq, rating);
-
-  scheduleRating(st, settings, rating, rater?.problem);
+  await flush();
   st.daily.runs = (st.daily.runs || 0) + 1;
   if (outcome) { run.outcome = 'paused'; run.note = outcome.short; }
   noteRun(st, run);
@@ -1042,19 +502,15 @@ async function findJobs(trigger) {
   return { kind: 'ok', ...run };
 }
 
-/**
- * One run: stretch after stretch (each up to an hour), with a short rest between them, until the
- * sweep has read every listing, Naukri asks for a check, or the day's caps are reached.
- */
 async function runGuarded(trigger) {
   if (running) return { kind: 'busy' };
   running = true;
   const stop = keepAlive();
   try {
     let r = null;
-    for (let stretch = 1; stretch <= FINDER_LIMITS.stretches; stretch++) {
+    for (let stretch = 1; ; stretch++) {
       r = await findJobs(stretch === 1 ? trigger : `${trigger}, part ${stretch}`);
-      if (r.kind !== 'ok' || r.capped !== 'stretch' || stretch === FINDER_LIMITS.stretches) break;
+      if (r.kind !== 'ok' || r.capped !== 'stretch') break;
       const st = await loadState();
       st.resting = { until: Date.now() + FINDER_LIMITS.restMin * MIN, part: stretch + 1 };
       await saveState(st);
@@ -1075,96 +531,11 @@ async function runGuarded(trigger) {
     return { kind: 'error', short: 'internal error', msg: String(e && e.message) };
   } finally {
     stop();
-    running = false;
-    liveQueue = null;
     const st = await loadState();
     if (st.lock || st.resting) { st.lock = null; st.resting = null; await saveState(st); }
-  }
-}
-
-/**
- * "Rate waiting jobs now": the rating on its own, no Naukri page opened. It works through the jobs
- * that wait (say, those found before a key was saved) and sends their ratings to your site.
- */
-async function rateOnly() {
-  const settings = await loadSettings();
-  const st = rollDay(await loadState(), Date.now());
-  const dev = (await ext.storage.local.get('jobsDev')).jobsDev || {};
-  const t0 = Date.now();
-  const rating = await ratingSetup(settings, dev, st);
-  if (!rating.on) {
-    scheduleRating(st, settings, rating, null);
-    st.lastRate = { t: t0, seconds: 0, rated: 0, left: st.rateQueued || 0, note: rating.why };
-    await saveState(st);
-    return { kind: 'off', short: rating.why };
-  }
-  st.lock = { until: Date.now() + RATE.drainMs + 5 * MIN };
-  await saveState(st);
-  await auditLoad();
-  const rq = pruneQueue(await loadQueue(), { now: t0, rated: st.rated, hash: rating.hash });
-  liveQueue = rq;
-  const run = { rated: 0 };
-  await recoverFromDb(st, settings, rq, rating);
-  const rater = startRater(rq, {
-    keys: settings.groqKeys, model: settings.rateModel, models: settings.rateModels, resumes: rating.resumes, callsPerDay: settings.rateCalls,
-    counts: rateCounts(st.daily), onRated: onRatedFor(st, rating, run), onRatingError, ...raterKnobs(dev),
-  });
-  let saving = null;
-  const saver = setInterval(() => {
-    if (!saving) saving = persistQueue(st, rq, rating).catch(() => {}).finally(() => { saving = null; });
-  }, 5000);
-  try { await rater.drain(RATE.drainMs); } finally { clearInterval(saver); await saving; }
-  await auditSave(true);
-  noteRater(st, rater.problem);
-  let note = rater.problem ? rater.problem.msg : '';
-  // The ratings go to your site (when it's known to take the finder's uploads), else with the next run.
-  if ((st.pending.length || st.unsend.length) && settings.token) {
-    let siteOk = st.siteOkDay === st.day;
-    if (!siteOk) {
-      siteOk = (await siteCheck(settings.token)).ok;
-      if (siteOk) st.siteOkDay = st.day;
-    }
-    if (siteOk) {
-      const summary = {
-        ranAt: new Date(t0).toISOString(), seconds: Math.round((Date.now() - t0) / 1000), trigger: 'rate', pages: 0, jds: 0, read: 0, kept: 0,
-        rated: run.rated, day: st.day, scope: settings.scope, browser: browserName(), keptToday: st.daily.kept,
-        rating: settings.rateModels.join(' + '), version: ext.runtime.getManifest().version,
-      };
-      const u = await sendPending(st, settings.token, summary, (n) => { st.daily.uploaded = (st.daily.uploaded || 0) + n; });
-      if (!u.ok) note = note || `upload failed: ${u.short}`;
-    } else note = note || "not sent yet: your site didn't answer; the next run sends them";
-  }
-  await persistQueue(st, rq, rating);
-  scheduleRating(st, settings, rating, rater.problem);
-  st.lastRate = { t: t0, seconds: Math.round((Date.now() - t0) / 1000), rated: run.rated, left: st.rateQueued, note };
-  st.lock = null;
-  await saveState(st);
-  return { kind: 'ok', rated: run.rated };
-}
-
-async function rateGuarded() {
-  if (running) return { kind: 'busy' };
-  running = true;
-  const stop = keepAlive();
-  try {
-    return await rateOnly();
-  } catch (e) {
-    const st = await loadState();
-    st.lock = null;
-    st.lastRate = { t: Date.now(), seconds: 0, rated: 0, note: `internal error: ${e && e.message}` };
-    await saveState(st);
-    return { kind: 'error', short: 'internal error' };
-  } finally {
-    stop();
     running = false;
-    liveQueue = null;
-    const st = await loadState();
-    if (st.lock) { st.lock = null; await saveState(st); }
   }
 }
-
-// ---------------------------------------------------------------- schedule
-
 export async function jobsTick() {
   const settings = await loadSettings();
   let st = await loadState();
@@ -1172,31 +543,14 @@ export async function jobsTick() {
   if (running || st.lock?.until > now) return;
   // A worker stopped mid-run can leave the finder's tab open: close it once the run's lock is gone.
   if (st.tab && !running && !(st.lock && st.lock.until > now)) { await closeTab(st); await saveState(st); }
-  // Paused until every Groq key's hour is over: still paused, or back, and the sweep carries on.
-  let carryOn = false;
-  // (A run you started yourself resumes too, whatever the schedule switch says.)
-  if (st.halted && st.halted.until && settings.token) {
-    if (now < st.halted.until) {
-      const a = await ext.alarms.get('jobs');
-      if (!a || Math.abs(a.scheduledTime - (st.halted.until + 5000)) > 1000) await ext.alarms.create('jobs', { when: st.halted.until + 5000 });
-      return;
+
+  if (settings.token && st.pending.length && (!st.retryAt || now >= st.retryAt)) {
+    running = true;
+    try {
+      await sendPending(st, settings.token, { trigger: 'retry', day: st.day, browser: browserName(), scope: settings.scope });
+    } finally {
+      running = false;
     }
-    st.halted = null;
-    st.plan = null;
-    await saveState(st);
-    carryOn = true;
-  }
-  if (carryOn && !running && !(st.lock && st.lock.until > now)) {
-    // The sweep isn't over: it carries on (and rates as it goes); otherwise only the waiting jobs are rated.
-    if (st.sweep && !st.sweep.done) await runGuarded('keys are back');
-    else await rateGuarded();
-    st = await loadState();
-    if (st.halted) return; // out again: paused again, with its own wake-up
-  }
-  if (!running && !(st.lock?.until > now) && !st.halted && settings.token &&
-      st.rateRetryAt && now >= st.rateRetryAt && !(settings.enabled && st.plan?.at <= now)) {
-    await rateGuarded();
-    st = await loadState();
   }
   if (!settings.enabled || st.halted || !settings.token) {
     if (st.plan) { st.plan = null; await saveState(st); }
@@ -1239,10 +593,8 @@ export async function jobsOnStartup() {
 
 async function jobsStatus() {
   const settings = await loadSettings();
-  const st = rollDay(await loadState(), Date.now());
+  const st = await loadState();
   const access = await hasAccess();
-  const dev = (await ext.storage.local.get('jobsDev')).jobsDev || {};
-  const rating = await ratingSetup(settings, dev, st);
   const top = (o, n) => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).slice(0, n);
   const sw = st.sweep;
   // How far the sweep through every search's pages has got.
@@ -1258,22 +610,12 @@ async function jobsStatus() {
     },
     access, running: running || !!(st.lock && st.lock.until > Date.now()),
     day: st.day, daily: st.daily, plan: st.plan || null, halted: st.halted || null,
-    lastRun: st.lastRun || null, runs: st.runs, pending: st.pending.length, queued: st.queue.length, sweep,
-    resting: st.resting && st.resting.until > Date.now() ? st.resting : null, startedOver: st.startedOver || null, removing: st.unsend.length,
+    lastRun: st.lastRun || null, runs: st.runs, pending: st.pending.length, queued: 0, sweep,
+    resting: st.resting && st.resting.until > Date.now() ? st.resting : null, startedOver: st.startedOver || null, removing: 0,
     judged: Object.keys(st.seen).length,
-    reasons: top(st.reasons, 24), unknown: top(st.unknown, 15), sample: st.sample || null, jdSample: st.jdSample || null,
+    reasons: top(st.reasons, 24), sample: st.sample || null,
     searches: searchesFor(settings.scope).map((s) => s.k), allSearches: SEARCHES.map((s) => ({ k: s.k, profile: s.profile })),
-    rules: RULES, limits: FINDER_LIMITS, profiles: PROFILES,
-    skillCount: mySkills(extraList(settings)).size, resumeSkills: JOB_PROFILE.skills.length, skillsGenerated: JOB_PROFILE.generated,
-    // The AI rating. Never a key itself: only the last 4 characters of each.
-    rating: {
-      on: rating.on, why: rating.why, keys: settings.groqKeys.map(keyHint), model: settings.rateModel, defaultModel: RATE.model, models: settings.rateModels,
-      calls: settings.rateCalls, access: rating.access,
-      resumes: rating.resumes ? { backend: profileSummary(rating.resumes.sde, 'backend'), ai: profileSummary(rating.resumes.genai, 'ai') } : null,
-      retryAt: st.rateRetryAt || null, today: (st.daily && st.daily.rate) || null, stop: st.rateStop || null, last: st.lastRate || null,
-      queued: liveQueue ? liveQueue.length : st.rateQueued || 0, ratedKept: Object.keys(st.rated).length,
-    },
-    rate: RATE,
+    rules: RULES, limits: FINDER_LIMITS,
     lowPay: { names: settings.lowPay || [...LOW_PAY_COMPANIES], custom: !!settings.lowPay },
   };
 }
@@ -1299,6 +641,7 @@ async function jobsPair({ token }) {
   if (!c.ok && !c.transient) return { ok: false, short: c.short };
   const cur = await loadSettings();
   await ext.storage.local.set({ [S]: cleanSettings({ ...cur, token: t, pairedAt: Date.now() }) });
+  if (running) return { ok: true, checked: c.ok, scope: cur.scope };
   const st = await loadState();
   st.siteOkDay = c.ok ? trackerDay(Date.now()) : null;
   if (st.halted && /token|site/.test(st.halted.short)) st.halted = null;
@@ -1316,24 +659,11 @@ export const jobsHandlers = {
   jobsPair,
   async jobsSave({ patch = {} }) {
     const cur = await loadSettings();
-    const { pairedAt, ...allowed } = patch; // only a token from your site counts as paired
-    if ('groqKeys' in allowed) {
-      const typed = splitKeys(allowed.groqKeys);
-      const bad = typed.filter((k) => !KEY_SHAPE.test(k)).length;
-      if (bad) return { ...(await jobsStatus()), error: `${bad} of those ${bad === 1 ? "doesn't" : "don't"} look like a Groq API key (one word each, like gsk_…); nothing saved` };
-      if (typed.length > RATE.maxKeys) return { ...(await jobsStatus()), error: `at most ${RATE.maxKeys} keys; nothing saved` };
-    }
+
+    const { pairedAt, ...allowed } = patch;
     const next = cleanSettings({ ...cur, ...allowed, ...('token' in allowed ? { pairedAt: null } : {}) });
     await ext.storage.local.set({ [S]: next });
-    // New keys, model or daily cap: whatever stopped the rating may be fixed now.
-    if (next.groqKeys.join() !== cur.groqKeys.join() || next.rateModel !== cur.rateModel || next.rateModels.join() !== cur.rateModels.join() || next.rateCalls !== cur.rateCalls) {
-      const st = await loadState();
-      st.rateStop = null;
-      if (!running && st.rateQueued) {
-        st.rateRetryAt = next.groqKeys.length && next.rateCalls ? Date.now() + MIN : null;
-      }
-      await saveState(st);
-    }
+    if (running) return jobsStatus();
     if ('token' in patch) {
       const st = await loadState();
       st.siteOkDay = null; // re-check the site with the new token
@@ -1396,7 +726,7 @@ export const jobsHandlers = {
   async jobsResume() {
     const st = await loadState();
     st.halted = null;
-    unretireKeys(st);
+
     st.siteOkDay = null;
     st.plan = null;
     await saveState(st);
@@ -1410,54 +740,13 @@ export const jobsHandlers = {
     if (!access.site) return { ok: false, short: 'no access to your site yet' };
     return siteCheck(s.token);
   },
-  // What xAI says about the saved key (never the key itself), and whether it has the model.
-  async jobsKeyCheck() {
-    const s = await loadSettings();
-    return checkKeys(s.groqKeys, s.rateModel, s.rateModels);
-  },
-  /**
-   * "Start over": your site deletes every job the finder put there (both lists); this browser forgets
-   * what it read and starts a fresh sweep of the last 48 hours right away, stretch after stretch
-   * until every listing is read. Your other browser starts over at its next run (it sees the time).
-   */
-  async jobsStartOver() {
-    const settings = await loadSettings();
-    const st0 = await loadState();
-    const access = await hasAccess();
-    const no = (short) => ({ result: { kind: 'error', short } });
-    if (running || (st0.lock && st0.lock.until > Date.now())) return { result: { kind: 'busy' }, status: await jobsStatus() };
-    if (!access.naukri || !access.site) return { ...no('needs access to naukri.com and your site (popup → Allow access)'), status: await jobsStatus() };
-    if (!settings.token) return { ...no('not connected to your site yet'), status: await jobsStatus() };
-    if (st0.halted) return { ...no(`paused (${st0.halted.short}): press Resume first`), status: await jobsStatus() };
-    const r = await siteReset(settings.token);
-    if (!r.ok) return { ...no(r.short), status: await jobsStatus() };
-    const st = rollDay(await loadState(), Date.now());
-    freshStart(st, r.resetAt, { ratings: true });
-    await auditClear(); // the report starts fresh with it
-    await saveQueue([], st);
-    runGuarded('start over'); // takes a while: the settings page follows it through jobsStatus
-    await sleep(300);
-    return { result: { kind: 'started', deleted: r.deleted }, status: await jobsStatus() };
-  },
-  async jobsRateNow() {
-    const st = await loadState();
-    if (running || (st.lock && st.lock.until > Date.now())) return { result: { kind: 'busy' }, status: await jobsStatus() };
-    rateGuarded(); // takes minutes: the settings page follows it through jobsStatus
-    await sleep(300);
-    return { result: { kind: 'started' }, status: await jobsStatus() };
-  },
+
   async jobsRescan() {
-    // Forget today's verdicts (the site keeps what it already has): the next run re-reads everything,
-    // from every search's first page.
     const st = await loadState();
     if (running || st.lock?.until > Date.now()) return jobsStatus();
     st.sweep = null;
-    st.seen = Object.fromEntries(st.queue.map(c => [c.job.id, { t: Date.now(), k: 2 }]));
+    st.seen = {};
     st.reasons = {};
-    st.unknown = {};
-    st.onSite = rememberOnSite(st); // what those verdicts put on your site, so it can come off if they change
-    st.memo = {}; // and the JDs it read: new skills or a new bar can change their verdicts
-    st.daily = { ...st.daily, read: 0, kept: { backend: 0, ai: 0 } };
     await saveState(st);
     return jobsStatus();
   },

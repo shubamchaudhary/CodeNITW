@@ -4,8 +4,7 @@ import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { adminConfigured, db, verifiedUser } from "./_lib/admin.mjs";
 import { OWNER_EMAIL } from "./_lib/visits.mjs";
 import { payKey, confidentPay, payRecord, payFresh } from "../extensions/naukri-refresher/pay-lib.js";
-import { FINDER_DAYS, withinFinderWeek } from "../extensions/naukri-refresher/finder-window.js";
-import { upsertJobs, pendingJobs, readDays, pruneJobs, trackerDay, isDay } from "./_lib/naukri-jobs.mjs";
+import { upsertJobs, pendingJobs, readDays, readOpenings, MAX_BATCH, isDay } from "./_lib/naukri-jobs.mjs";
 
 // The job radar's openings — Firestore is their permanent record.
 // (The radar itself, scripts/radar/run.mjs, runs on the owner's PC — never in
@@ -19,17 +18,7 @@ import { upsertJobs, pendingJobs, readDays, pruneJobs, trackerDay, isDay } from 
 //         rules now reject (experience, skills match, pay); any stored copy is
 //         deleted. Then it runs the DELETE below, so the collection only ever
 //         holds the last KEEP_DAYS days.
-//         body { finder: "naukri", summary, openings, remove } is the Naukri job finder
-//         (extensions/naukri-refresher): same openings plus rank/profile/coverage
-//         and an AI rating (`ai`); its `remove` takes off finder openings its rules
-//         now turn down (never the radar's); its run kept as latestFinderRun (and per list it
-//         searched for, finderRuns.backend|ai|both), its openings kept
-//         for a week from posting. { finder: "naukri", check: true } only answers
-//         { ok, finder: true } (the finder asks before uploading; writes nothing).
-//         { finder: "naukri", reset: true } is "Start over": deletes every finder
-//         opening (both lists, never the radar's) and keeps the time; { finder:
-//         "naukri", state: true } answers { ok, finder: true, resetAt } with it,
-//         so the other browser's finder starts over too.
+//         Finder records persist across searches, resets and cleanup.
 //         The finder may use its own token instead of RADAR_INGEST_TOKEN: it can
 //         only send finder openings. { finder: "naukri", pair: true } with the
 //         owner's Firebase ID token answers { ok, finder: true, token } — the site's
@@ -42,12 +31,7 @@ import { upsertJobs, pendingJobs, readDays, pruneJobs, trackerDay, isDay } from 
 //         and says why for the rest. The finder and the radar look here first, then on the internet,
 //         and save only what they are sure of.
 //
-//         The Naukri job finder's database (v2, api/_lib/naukri-jobs.mjs), same tokens:
-//         { finder: "naukri", jobs: [...], summary } stores each job (pending once its JD is read,
-//         scored once the LLM scored it) in naukriJobs, and the scored ones in their day's
-//         naukriDays document; { finder: "naukri", pendingJobs: true } answers the stored jobs
-//         still waiting for a score (with their JD), so a browser that lost its queue carries on.
-//
+// Finder uploads use jobs. GET ?naukri=openings reads every status with a cursor.
 //   DELETE Authorization: Bearer <RADAR_INGEST_TOKEN>
 //         Deletes openings that opened more than KEEP_DAYS days ago, and run
 //         logs as old. ?days=N for another age (at least 1).
@@ -90,9 +74,6 @@ import { upsertJobs, pendingJobs, readDays, pruneJobs, trackerDay, isDay } from 
 const OPENINGS = "radarOpenings";
 const RUNS = "radarRuns";
 const KEEP_DAYS = 15;
-// The Naukri job finder (the browser extension) uploads with { finder: "naukri" }. Its openings
-// are kept for a week from posting; the radar's own uploads never
-// delete or overwrite them (a radar run only refreshes their lastSeen and sources).
 const FINDER = "naukri";
 const ACTIVE_DAYS = 7; // seen by a run in the last week → still open
 const MAX_OPENINGS = 2000;
@@ -305,10 +286,6 @@ function openedAtOf(o, now) {
   return now;
 }
 
-function expiredFinderUpload(o, data, old, now) {
-  return o.finder === FINDER && !withinFinderWeek({ openedAt: openedAtOf(o, now), ...old, ...data }, now);
-}
-
 // Delete what opened before the window (and old run logs), a batch at a time.
 async function prune(days, now) {
   const cut = now - days * DAY;
@@ -333,15 +310,7 @@ async function prune(days, now) {
       if (snap.size < 400) break;
     }
   }
-  // Finder retention follows Naukri's posting time, including on an existing, reposted record.
-  const finders = await db().collection(OPENINGS).where("finder", "==", FINDER).get();
-  const old = finders.docs.filter(d => !withinFinderWeek(d.data(), now));
-  for (let i = 0; i < old.length; i += 400) {
-    const batch = db().batch();
-    old.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-  }
-  return deleted + old.length;
+  return deleted;
 }
 
 // ── The job finder's upload, from the snapshot ──────────────────────────────
@@ -378,10 +347,6 @@ export function planFinderUpload({ current, found = [], incoming, remove = [], n
     const data = fields(o);
     const id = idOfBase.get(base);
     const old = id && byId.get(id);
-    if (expiredFinderUpload(o, data, old, now)) {
-      tooOld += 1;
-      continue;
-    }
     if (old) {
       const sources = [...new Set([...(old.sources || []), ...(Array.isArray(o.sources) ? o.sources : [o.source])].filter(Boolean))].slice(0, 6);
       writes.push({ op: "update", id, data: { ...data, sources, lastSeen: now } });
@@ -413,7 +378,7 @@ export function planFinderUpload({ current, found = [], incoming, remove = [], n
     created += 1;
   }
   const old = [...byId.values()]
-    .filter(o => o.finder === FINDER ? !withinFinderWeek(o, now) : (o.openedAt || 0) < keepCut)
+    .filter(o => o.finder !== FINDER && (o.openedAt || 0) < keepCut)
     .sort((a, b) => (a.openedAt || 0) - (b.openedAt || 0))
     .slice(0, Math.max(0, room - writes.length));
   for (const o of old) {
@@ -551,35 +516,17 @@ export async function POST(request) {
   // When you last started over: every browser's finder asks at the start of a run, and starts over too.
   if (finder && body.state === true) {
     const doc = await db().collection("appCache").doc("radar").get();
-    return json({ ok: true, finder: true, resetAt: (doc.exists && doc.get("finderResetAt")) || 0, keepDays: FINDER_DAYS });
+    return json({ ok: true, finder: true, resetAt: (doc.exists && doc.get("finderResetAt")) || 0, persistent: true });
   }
-  // "Start over": every opening the finder put here goes (both lists; never the radar's), and the
-  // time is kept for the other browser's finder. Then the snapshot is rebuilt.
   if (finder && body.reset === true) {
-    const now = Date.now();
-    const mine = await db().collection(OPENINGS).where("finder", "==", FINDER).get();
-    for (let i = 0; i < mine.docs.length; i += 400) {
-      const batch = db().batch();
-      mine.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-    }
-    await db().collection("appCache").doc("radar").set({ finderResetAt: now }, { merge: true });
-    await writeSnapshot(now);
-    return json({ ok: true, finder: true, deleted: mine.size, resetAt: now });
+    const resetAt = Date.now();
+    await db().collection("appCache").doc("radar").set({ finderResetAt: resetAt }, { merge: true });
+    return json({ ok: true, finder: true, deleted: 0, resetAt });
   }
-  // The finder's database: every job it admits, pending then scored (api/_lib/naukri-jobs.mjs).
   if (finder && Array.isArray(body.jobs)) {
-    const now = Date.now();
-    const r = await upsertJobs(db(), body.jobs, { summary: body.summary && typeof body.summary === "object" ? body.summary : null, now });
-    // Once a day the first upload prunes docs past the keep window.
-    const cache = db().collection("appCache").doc("radar");
-    const doc = await cache.get();
-    let pruned = 0;
-    if ((doc.exists && doc.get("naukriPrunedDay")) !== trackerDay(now)) {
-      await cache.set({ naukriPrunedDay: trackerDay(now) }, { merge: true });
-      pruned = await pruneJobs(db(), now).catch((e) => { console.error("radar: naukri prune failed", e); return 0; });
-    }
-    return json({ ok: true, finder: true, ...r, pruned });
+    if (body.jobs.length > MAX_BATCH) return json({ error: "batch-too-large" }, 413);
+    const result = await upsertJobs(db(), body.jobs, { summary: body.summary });
+    return json({ ok: true, finder: true, ...result });
   }
   if (finder && body.pendingJobs === true) return compressed(request, { ok: true, finder: true, jobs: await pendingJobs(db(), { limit: 300 }) });
   // The company pay database: read and write, by the finder's token or the radar's.
@@ -605,7 +552,7 @@ export async function POST(request) {
   if (finder) {
     let r = null;
     try {
-      r = await finderUpsert(incoming, removeBasesOf(body.remove), now);
+      r = await finderUpsert(incoming, [], now);
     } catch (e) {
       console.error("radar: finder upload from the snapshot failed; taking the full path", e);
     }
@@ -634,10 +581,6 @@ export async function POST(request) {
   for (const [base, { company, o }] of incoming) {
     const old = existing.get(base);
     const data = fields(o);
-    if (expiredFinderUpload(o, data, old?.data(), now)) {
-      tooOld += 1;
-      continue;
-    }
     if (!old && o.finder !== FINDER && openedAtOf(o, now) < keepCut) {
       tooOld += 1; // opened before the keep window: the DELETE would remove it anyway
       continue;
@@ -677,7 +620,7 @@ export async function POST(request) {
   // Openings the run saw but its rules now reject: delete any stored copy
   // (never one this same upload just stored, and never one the finder owns).
   // (The radar removes only its own openings, the finder only the finder's.)
-  const removeBases = removeBasesOf(body.remove).filter((b) => !incoming.has(b));
+  const removeBases = (finder ? [] : removeBasesOf(body.remove)).filter((b) => !incoming.has(b));
   const stale = [...(await storedByBase(col, removeBases)).values()].filter((d) => (finder ? d.get("finder") === FINDER : !d.get("finder")));
   for (let i = 0; i < stale.length; i += 450) {
     const del = db().batch();
@@ -729,6 +672,15 @@ export async function GET(request) {
 
   // The Naukri job finder's day lists (api/_lib/naukri-jobs.mjs): one read per day.
   const naukri = params.get("naukri");
+  if (naukri === "openings") {
+    const raw = params.get("cursor");
+    const match = raw?.match(/^(\d{1,15}):([A-Za-z0-9_-]{4,40})$/);
+    if (raw && !match) return json({ error: "bad-cursor" }, 400);
+    const cursor = match ? { time: Number(match[1]), id: match[2] } : null;
+    const day = params.get("day");
+    if (day && (!isDay(day) || !Number.isFinite(Date.parse(day)))) return json({ error: "bad-day" }, 400);
+    return compressed(request, await readOpenings(db(), FieldPath.documentId(), cursor, day));
+  }
   if (naukri) {
     if (naukri !== "days" && !isDay(naukri)) return json({ error: "bad-day" }, 400);
     const days = await readDays(db(), { n: Number(params.get("n")) || 3, day: naukri === "days" ? null : naukri });

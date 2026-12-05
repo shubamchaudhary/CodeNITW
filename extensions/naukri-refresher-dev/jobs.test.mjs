@@ -2,7 +2,7 @@
 // Run: node --test extensions/naukri-refresher-dev/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recoverFinderWeek } from '../naukri-refresher/jobs.js';
+import { migratePending } from '../naukri-refresher/jobs.js';
 import {
   RULES, FINDER_LIMITS, SEARCHES, RUN_HOURS, searchUrl, searchesFor, trackerDay, nextFinderRun, normalizeJob, postedAgeH, postedTimeOf, parseYears,
   parseLakhs, parsePay, titleCheck, mySkills, chipCheck, cardCheck, jdSections, jdCheck, cardOnly, htmlToText, rankOf, toOpening, payLabel,
@@ -15,18 +15,12 @@ const IST = 5.5 * H;
 // 2026-11-20 14:00 IST
 const NOW = Date.UTC(2026, 10, 20, 8, 30);
 
-test('weekly recovery waits for a compatible site and requeues only eligible cached decisions once', async () => {
-  const cache = (id, days, extra = {}) => ({ keep: true, o: { openingId: id, postedTime: NOW - days * D, ai: { v: 5 }, ...extra } });
-  const memo = { a: cache('a', 1), b: cache('b', 7), c: cache('c', 8), d: cache('d', 2, { ai: { v: 4 } }),
-    e: cache('e', 2), f: cache('f', 3), g: { keep: false }, h: cache('h', 2, { ai: { v: 5, rej: true } }) };
-  const st = { memo, pending: [memo.e.o], unsend: [{ openingId: 'f' }] };
-  await recoverFinderWeek(st, { resetAt: 0 }, NOW);
-  assert.equal(st.pending.length, 1);
-  await recoverFinderWeek(st, { keepDays: 7 }, NOW, () => null);
-  assert.deepEqual(st.pending.map(o => o.openingId), ['e', 'a', 'b']);
-  st.pending = [];
-  await recoverFinderWeek(st, { keepDays: 7 }, NOW);
-  assert.deepEqual(st.pending, []);
+test('migration preserves unsent listings once per ID and reopens discovery', () => {
+  const row = { id: '12345', url: 'https://www.naukri.com/job-12345' };
+  const st = { pending: [row], sweep: {}, memo: { old: { keep: true, o: row } } };
+  migratePending(st, [{ id: '67890', o: row }]);
+  assert.deepEqual(st.pending.map(j => j.id).sort(), ['12345', '67890']);
+  assert.equal(st.sweep, null);
 });
 
 let n = 100000000000;
@@ -56,8 +50,8 @@ const AI_JD = 'Key Responsibilities\nBuild agentic AI workflows with LangGraph a
 const ML_JD = 'Requirements\nDeep learning with PyTorch and TensorFlow, computer vision, CNNs, model training at scale, MLOps with Kubeflow, Python, CUDA.';
 
 test("search URLs use Naukri's own page with its filters: last 1 day, 2 years", () => {
-  assert.equal(searchUrl('java spring boot developer'), 'https://www.naukri.com/java-spring-boot-developer-jobs?k=java%20spring%20boot%20developer&experience=2&jobAge=1');
-  assert.equal(searchUrl('llm engineer', 3), 'https://www.naukri.com/llm-engineer-jobs-3?k=llm%20engineer&experience=2&jobAge=1');
+  assert.equal(searchUrl('java spring boot developer'), 'https://www.naukri.com/java-spring-boot-developer-jobs?k=java%20spring%20boot%20developer&jobAge=3');
+  assert.equal(searchUrl('llm engineer', 3), 'https://www.naukri.com/llm-engineer-jobs-3?k=llm%20engineer&jobAge=3');
   assert.ok(SEARCHES.some((s) => s.profile === 'ai') && SEARCHES.some((s) => s.profile === 'backend'), 'searches cover both lists');
   assert.equal(new Set(SEARCHES.map((s) => s.k)).size, SEARCHES.length, 'no search twice');
   assert.ok(SEARCHES.every((s) => !('pages' in s)), 'no page count: every page of every search is read');
@@ -332,9 +326,7 @@ test("the parser's order: JD match first, few-skills JDs after, then no-skills o
 });
 
 test('rules are the agreed ones', () => {
-  assert.equal(RULES.maxAgeH, 36, "Naukri's last-1-day filter decides; 36 h only guards a stale label");
-  assert.equal(RULES.showHours, 7 * 24);
-  assert.equal(RULES.showTop, 100, 'your site shows the top 100 per list, highest rating first');
+  assert.equal(RULES.maxAgeH, 72);
   assert.equal(RULES.minPayL, 18);
   assert.equal(RULES.maxMinYears, 2.5);
   assert.equal(RULES.minScore, 0.6);

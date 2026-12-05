@@ -7,7 +7,6 @@ import { GLASS, GLASS_TRACK, SEGMENT_ON, SEGMENT_OFF } from "../../components/gl
 import { normalizeUrl } from "./shared";
 // The low-pay employers the radar and the job finder leave out (IT services and consulting firms).
 import { lowPayMatch } from "../../../extensions/naukri-refresher/low-pay.js";
-import { finderPostedTime } from "../../../extensions/naukri-refresher/finder-window.js";
 import { jobKeys, roleKey } from "./jobKeys";
 
 // Owner-only feed from the job radar (scripts/radar/run.mjs). The radar runs on
@@ -93,14 +92,10 @@ const PAY_CLS = {
   unknown: "bg-surface-hover text-fg-subtle  ",
 };
 
-// The finder's day lists (from its database), in cards: the first page of each channel.
-const NAUKRI_BATCH = 100;
-const SITE_BATCH = 60;
 // The LLM's score (1–100); 0 when there's none.
 const aiScore = (o) => (o.ai && o.ai.s >= 1 ? o.ai.s : 0);
 // Older decisions and lower scores are available through Review other candidates.
 const MIN_SHOW = 70;
-const finderMatch = ({ ai }) => ai?.v >= 5 && ai.match === true && !ai.rej;
 const lowRated = (o) => aiScore(o) > 0 && aiScore(o) < MIN_SHOW;
 // What the AI rating rests on, for its tooltip.
 const LEVEL_TEXT = { junior: "junior", mid: "mid-level", senior: "senior", lead: "lead" };
@@ -125,29 +120,6 @@ function aiHint(ai) {
     ai.thin ? "The JD names fewer than 3 requirements, so the rating is held at 75 or less." : null,
   ];
   return lines.filter(Boolean).join("\n");
-}
-const PROFILES = [
-  { id: "backend", label: "Backend", hint: "Backend-first roles: apply from your Backend Naukri account" },
-  { id: "ai", label: "AI", hint: "AI-first roles (GenAI work is a large share of the JD): apply from your AI Naukri account" },
-];
-const profileLabel = (id) => (PROFILES.find((p) => p.id === id) || PROFILES[0]).label;
-const SCOPE_TEXT = { both: "both lists", backend: "the Backend list", ai: "the AI list" };
-// The list last picked on this device (each browser is usually one Naukri account).
-const PROFILE_KEY = "openingsProfile.v1";
-function readProfile() {
-  try {
-    const p = localStorage.getItem(PROFILE_KEY);
-    return p === "backend" || p === "ai" ? p : null;
-  } catch (_) {
-    return null;
-  }
-}
-function writeProfile(p) {
-  try {
-    localStorage.setItem(PROFILE_KEY, p);
-  } catch (_) {
-    // not saved: the tab just opens on the default next time
-  }
 }
 // "14:05", or "20 Nov, 14:05" when it wasn't today.
 function sentAt(t) {
@@ -252,35 +224,15 @@ async function loadRadar() {
   return { summary, finderSummary, finderRuns, openings };
 }
 
-// The Naukri job finder's day lists (api/_lib/naukri-jobs.mjs): every job its LLM scored that
-// day, short form, best first. One request, one Firestore read per day.
-const DAY_TOP = 200; // the day's top jobs per list
-async function loadNaukriDays() {
-  const user = getAuth().currentUser;
-  const token = user && (await user.getIdToken());
-  const res = await fetch(`/api/radar?naukri=days&n=3`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(data?.error || `HTTP ${res.status}`);
-  return data.days || [];
-}
-const NOT_SHOWN = /not disclosed|^$/i;
-// A day entry → the shape the cards use.
-function fromDay(id, e, day) {
-  const salary = (e.s || "").trim();
-  return {
-    id: `nk:${id}`, openingId: id, finder: "naukri", source: "naukri", sources: ["naukri"], day,
-    company: e.c || "", title: e.t || "", location: e.l, url: e.u, apply: e.a, applyUrl: e.au,
-    minYoe: e.y0, maxYoe: e.y1, exp: e.y0 != null ? "fits" : "unknown",
-    pay: NOT_SHOWN.test(salary) ? { verdict: "unknown" } : { verdict: "shown", text: salary },
-    postedTime: e.p || e.f, firstSeen: e.f, rating: e.r, profile: e.L === "ai" ? "ai" : "backend",
-    ai: { v: 6, s: e.sc, b: e.b, i: e.i, why: e.why, have: e.m || [], miss: e.x || [], m: e.md },
-  };
-}
-// "Today" / "Yesterday" / "1 Dec" for a tracker day.
-function dayLabel(day, i) {
-  if (i === 0) return "Today";
-  if (i === 1) return "Yesterday";
-  return new Date(`${day}T12:00:00+05:30`).toLocaleDateString([], { day: "numeric", month: "short" });
+async function loadFinderPage(cursor, day, signal) {
+  const token = await getAuth().currentUser?.getIdToken();
+  const params = new URLSearchParams({ naukri: "openings" });
+  if (cursor) params.set("cursor", cursor);
+  if (day) params.set("day", day);
+  const res = await fetch("/api/radar?" + params, { signal, headers: token ? { Authorization: "Bearer " + token } : {} });
+  const data = await res.json();
+  if (!res.ok || !Array.isArray(data.jobs)) throw new Error(data.error || "Could not read saved openings");
+  return data;
 }
 
 // The last load, kept on this device so the tab opens instantly. Older than
@@ -518,152 +470,29 @@ function OpeningCard({ o, isNew, onSkip, onApply }) {
   );
 }
 
-// One of today's Naukri jobs, numbered by rank. Open it, apply on Naukri with the profile it
-// names, then press Applied (it goes into the pipeline as applied today).
-function FinderCard({ o, n, onSkip, onApplied }) {
-  const years = yearsText(o);
-  const posted = finderPostedTime(o);
-  const profile = PROFILES.find((p) => p.id === o.profile) || PROFILES[0];
-  // How many of the technologies its JD asks for are yours (or its card's chips, when the page couldn't be read).
-  const skills = o.fewSkills
-    ? o.skillsTotal
-      ? `JD names just ${o.skillsTotal} · ${o.skillsHave} yours`
-      : "JD names no skills"
-    : o.coverage != null
-      ? `${o.jd === false ? "card" : "JD"} ${o.skillsHave}/${o.skillsTotal} skills · ${o.coverage}%`
-      : "skills ?";
+function FinderCard({ o, onSkip, onApply, onApplied, handled }) {
+  const posted = o.postedTime;
   return (
-    <div className={`${CARD} rounded-lg p-3.5 h-full flex flex-col gap-2`}>
-      <div className="flex items-center gap-1.5 min-w-0">
-        <span className="shrink-0 text-[11px] font-bold text-fg-muted tabular-nums">#{n}</span>
-        {o.ai ? (
-          <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${scoreCls(o.ai.s)}`} title={aiHint(o.ai)}>
-            {o.ai.v >= 6 ? "Score" : "AI"} {o.ai.s}
-          </span>
-        ) : (
-          <span
-            className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-surface-hover text-fg-subtle"
-            title={`Not rated yet: listed after the rated jobs, by JD match. Rank ${o.rank} (skills match, title, experience, pay, company rating, how fresh).`}
-          >
-            not rated
-          </span>
-        )}
-        <span className="text-xs font-semibold text-fg-muted truncate">{o.company}</span>
-        {o.rating != null && (
-          <span className="shrink-0 text-[10px] text-fg-subtle" title={`AmbitionBox rating${o.reviews ? `, ${o.reviews} reviews` : ""}`}>
-            ★ {o.rating}
-          </span>
-        )}
-        <time dateTime={new Date(posted).toISOString()} title={new Date(posted).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) + " IST"} className="ml-auto shrink-0 text-[10px] text-fg-subtle">{hoursAgo(posted)}</time>
+    <div className={CARD + " rounded-lg p-4 flex flex-col gap-2"}>
+      <div className="flex justify-between gap-2 text-xs text-fg-subtle">
+        <span>{o.company}</span>
+        <span className="shrink-0">{posted ? hoursAgo(posted) : "Date unknown"}</span>
       </div>
-
-      <a
-        href={o.url}
-        target="_blank"
-        rel="noreferrer"
-        className="text-sm font-semibold leading-snug text-accent-fg hover:underline line-clamp-2"
-        title={o.title}
-      >
-        {o.title}
-      </a>
-      <div className="text-[11px] text-fg-subtle truncate" title={o.location}>
-        {o.location || "India"} ·{" "}
-        {o.apply === "company" ? (
-          <span title="Its Naukri page says “Apply on company site”">apply on the company&apos;s site</span>
-        ) : (
-          <span title={profile.hint}>apply from your {profile.label} account</span>
-        )}
-      </div>
-
+      <a href={o.url} target="_blank" rel="noreferrer" className="font-semibold text-brand-fg hover:underline">{o.title || "Open listing"}</a>
+      <p className="text-xs text-fg-subtle">{o.location}</p>
       <div className="flex flex-wrap gap-1">
-        <Tag cls={EXP_CLS[o.exp] || EXP_CLS.unknown} title={years ? `Asks for ${years}` : "The listing doesn't say how many years"}>
-          {years || EXP_LABEL.unknown}
-        </Tag>
-        <Tag cls={PAY_CLS[o.pay?.verdict] || PAY_CLS.unknown} title={[PAY_HINT[o.pay?.verdict], o.pay?.text].filter(Boolean).join("\n")}>
-          {o.pay?.verdict === "unknown" ? "pay not shown" : o.pay?.text || PAY_LABEL.unknown}
-          {["meets", "target", "negotiable"].includes(o.pay?.verdict) && " · " + ({meets: "Preferred", target: "Meets target", negotiable: "Negotiable"})[o.pay.verdict]}
-        </Tag>
-        {o.ai?.v === 5 && o.ai.m?.[1] > 0 && <Tag cls={finderMatch(o) ? "bg-success-subtle text-success-fg" : "bg-surface-hover text-fg"} title={aiHint(o.ai)}>
-          Required stack {o.ai.m[0]}/{o.ai.m[1]} · {o.ai.fit}%
-        </Tag>}
-        {o.ai?.v >= 6 && <Tag cls="bg-surface-hover text-fg" title="The LLM's two scores: the job goes to the list it scores higher on">
-          Backend {o.ai.b} · AI {o.ai.i}
-        </Tag>}
-        {o.ai?.v >= 4 ? null : <Tag
-          cls={o.coverage >= 80 ? "bg-success-subtle text-success-fg  " : "bg-surface-hover text-fg  "}
-          title={
-            o.fewSkills
-              ? "Its JD names only a few technologies, so the match says little: listed after the jobs whose JD names enough"
-              : o.jd === false
-                ? "Its job page couldn't be read: how many of the skills on its card are yours"
-                : "How many of the technologies its JD asks for are on your resumes (nice-to-haves and company text left out)"
-          }
-        >
-          {skills}
-        </Tag>}
+        <Tag cls="bg-surface-hover text-fg">{o.experience || yearsText(o) || "Experience unspecified"}</Tag>
+        <Tag cls="bg-surface-hover text-fg">{o.salary || o.pay?.text || "Pay undisclosed"}</Tag>
       </div>
-
-      {o.ai ? (
-        // The requirements the AI rating found: shown by your resume, partly, or not.
-        <div className="flex flex-wrap gap-1">
-          {(o.ai.have || []).slice(0, 4).map((r) => (
-            <Tag key={`h${r}`} cls="bg-success-subtle text-success-fg  " title="A must-have your resume shows (quoted from it)">
-              ✓ {r}
-            </Tag>
-          ))}
-          {(o.ai.part || []).slice(0, 2).map((r) => (
-            <Tag key={`p${r}`} cls="bg-surface-hover text-fg  " title="Your resume shows something close, not the same">
-              ½ {r}
-            </Tag>
-          ))}
-          {(o.ai.miss || []).slice(0, o.ai.v >= 6 ? 4 : 3).map((r) => (
-            <Tag key={`m${r}`} cls="bg-danger-subtle text-danger-fg  " title="A must-have your resume doesn't show">
-              ✗ {r}
-            </Tag>
-          ))}
+      {Array.isArray(o.tags) && o.tags.length > 0 && <p className="text-xs">{o.tags.join(", ")}</p>}
+      {o.snippet && <p className="text-xs text-fg-subtle line-clamp-3">{plainText(o.snippet)}</p>}
+      {handled ? <span className="text-xs text-fg-muted">{handled}</span> : (
+        <div className="mt-auto pt-2 grid grid-cols-3 gap-2">
+          <button onClick={onSkip} className={ACTION + " border border-line text-danger-fg"}>Skip</button>
+          <button onClick={onApply} className={ACTION + " border border-line"}>To Apply</button>
+          <button onClick={onApplied} className={ACTION + " bg-success text-white"}>Applied</button>
         </div>
-      ) : (
-        (o.matched?.length > 0 || o.missing?.length > 0) && (
-          <div className="flex flex-wrap gap-1">
-            {(o.matched || []).slice(0, 6).map((m) => (
-              <Tag
-                key={m.skill}
-                cls={m.type === "want" ? "bg-surface-hover text-fg  " : "bg-success-subtle text-success-fg  "}
-                title={m.type === "want" ? "A close substitute for a skill you have (counts 70%)" : "On your resume"}
-              >
-                {m.type === "want" ? "≈" : "✓"} {m.skill}
-              </Tag>
-            ))}
-            {(o.missing || []).slice(0, 3).map((s) => (
-              <Tag key={s} cls="bg-danger-subtle text-danger-fg  " title="Asked for, not on your resume">
-                ✗ {s}
-              </Tag>
-            ))}
-          </div>
-        )
       )}
-
-      <AiExtra o={o} />
-
-      {o.snippet && <p className="text-[11px] leading-relaxed text-fg-subtle line-clamp-2">{plainText(o.snippet)}</p>}
-
-      <div className="mt-auto pt-1 grid grid-cols-3 gap-1.5">
-        <button onClick={onSkip} title="Not for me" className={`${ACTION} border border-line text-danger-fg hover:bg-surface-hover `}>
-          <HiX className="w-3.5 h-3.5" /> Skip
-        </button>
-        <a
-          href={o.apply === "company" && o.applyUrl ? o.applyUrl : o.url}
-          target="_blank"
-          rel="noreferrer"
-          title={o.apply === "company" && o.applyUrl ? "Open the job on the company's own site, to apply there" : "Open the listing on Naukri to apply"}
-          className={`${ACTION} border border-line-strong text-fg-muted hover:bg-surface-hover `}
-        >
-          <HiOutlineExternalLink className="w-3.5 h-3.5" /> {o.apply === "company" && o.applyUrl ? "Company site" : "Open"}
-        </a>
-        <button onClick={onApplied} title="I applied: add it to the pipeline as applied today" className={`${ACTION} bg-success hover:opacity-90 text-white`}>
-          <HiCheck className="w-3.5 h-3.5" /> Applied
-        </button>
-      </div>
     </div>
   );
 }
@@ -697,28 +526,19 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   const [source, setSource] = useState("all");
   const [newOnly, setNewOnly] = useState(false);
   const [listedOnly, setListedOnly] = useState(true);
-  const [reviewFinder, setReviewFinder] = useState(false);
   const [showLow, setShowLow] = useState(false); // AI ratings under MIN_SHOW: hidden unless asked for
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [sort, setSort] = useState("score"); // "score" | "recent"
   const [modePref, setModePref] = useState(readMode); // "naukri" | "all", remembered on this device
-  // Which list: picked on this visit, else the one this browser's job finder searches for (its
-  // Naukri account), else the one picked last time on this device.
-  const [profileChoice, setProfileChoice] = useState(null);
-  const [applyTab, setApplyTab] = useState(null); // ⭐ Naukri: "naukri" | "company" once you pick one; until then whichever list has jobs
-  const [extraFinderCards, setExtraFinderCards] = useState(0);
-  const [naukriDays, setNaukriDays] = useState(null); // the finder's day lists, newest first
-  const [naukriError, setNaukriError] = useState(null);
-  const [dayPick, setDayPick] = useState(null); // a tracker day picked here; else the newest with jobs
-  const [savedProfile] = useState(readProfile);
-  const extScope = finderExt?.present && (finderExt.scope === "backend" || finderExt.scope === "ai") ? finderExt.scope : null;
-  const profileTab = profileChoice || extScope || savedProfile || "backend";
-  const setProfileTab = (p) => {
-    setProfileChoice(p);
-    writeProfile(p);
-  };
 
+  const [finderPage, setFinderPage] = useState({ rows: [], nextCursor: null });
+  const [request, setRequest] = useState({ day: "", cursor: null });
+  const [finderLoading, setFinderLoading] = useState(true);
+  const [finderError, setFinderError] = useState("");
+  const [finderQuery, setFinderQuery] = useState("");
+  const [includeHandled, setIncludeHandled] = useState(false);
+  const [finderIndex, setFinderIndex] = useState(0);
   // Fetch when there's no copy on this device or it's older than CACHE_TTL;
   // a copy that's there is shown meanwhile. `refresh` forces it.
   const [reloads, setReloads] = useState(0);
@@ -742,20 +562,22 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
     };
   }, [reloads, cached]);
 
-  // The finder's day lists: on open and with every Refresh.
+
   useEffect(() => {
-    let alive = true;
-    loadNaukriDays()
-      .then((d) => {
-        if (!alive) return;
-        setNaukriDays(d);
-        setNaukriError(null);
+    const controller = new AbortController();
+    setFinderLoading(true);
+    setFinderError("");
+    loadFinderPage(request.cursor, request.day, controller.signal)
+      .then(({ jobs, nextCursor }) => {
+        if (controller.signal.aborted) return;
+        const rows = jobs.map(j => ({ ...j, id: "nk:" + j.id, openingId: j.id, finder: "naukri", experience: j.exp }));
+        setFinderPage(prev => ({ rows: request.cursor ? [...prev.rows, ...rows] : rows, nextCursor }));
       })
-      .catch((e) => alive && setNaukriError(e.message));
-    return () => {
-      alive = false;
-    };
-  }, [reloads]);
+      .catch(e => { if (!controller.signal.aborted) setFinderError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setFinderLoading(false); });
+    return () => controller.abort();
+  }, [request]);
+
 
   // A filter change starts again from the first page.
   useEffect(() => setPage(0), [exp, pay, source, newOnly, listedOnly, query, sort, showLow]);
@@ -764,27 +586,18 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   const isNew = (o) => Date.now() - (o.firstSeen || 0) < NEW_HOURS * 3600000;
   const urlOf = (o) => normalizeUrl(o.url) || o.url;
 
-  // The ones still to decide: not skipped, not already in the pipeline, and
-  // through the filters. Highest score first (newest first among equal
-  // scores), or most recent first (the API's order).
-  // Each job shows in one view only. The job finder's Naukri jobs from the last week are the
-  // ⭐ Naukri view; 📡 All openings leaves those out, the finder's older Naukri-only jobs, and any
-  // other copy of a ⭐ Naukri job (another board, or the radar's own Naukri search), matched by
-  // Naukri id, link, or company and title (jobKeys.js). A job already in your pipeline under the
-  // same company and title stays out of both.
-  const [windowNow, setWindowNow] = useState(Date.now);
-  useEffect(() => {
-    const tick = setInterval(() => setWindowNow(Date.now()), 60_000);
-    return () => clearInterval(tick);
-  }, []);
+
   const naukri = useMemo(() => {
-    const days = (naukriDays || []).map((d) => ({ day: d.day, jobs: Object.entries(d.jobs || {}).map(([id, e]) => fromDay(id, e, d.day)), runs: d.runs || {} }));
-    const all = days.flatMap((d) => d.jobs);
-    const day = days.find((d) => d.day === dayPick) || days.find((d) => d.jobs.length) || days[0] || { day: null, jobs: [], runs: {} };
-    // Every loaded day's jobs stay out of 📡 All openings, whichever day is shown here.
-    return { days, day: day.day, runs: day.runs, list: day.jobs, ids: new Set(all.map((o) => o.id)), keys: new Set(all.flatMap(jobKeys)) };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [naukriDays, dayPick, windowNow]);
+    const byId = new Map();
+    const legacy = openings.filter(o => o.finder === "naukri");
+    for (const o of [...legacy, ...finderPage.rows]) {
+      const id = String(o.openingId || o.id);
+      const previous = byId.get(id);
+      byId.set(id, { ...previous, ...o, id: "nk:" + id, skipped: previous?.skipped || hidden[o.id] || hidden["nk:" + id] });
+    }
+    const all = [...byId.values()].sort((a,b) => (b.firstSeen || b.openedAt || 0) - (a.firstSeen || a.openedAt || 0));
+    return { all, ids: new Set(legacy.map(o => o.id)), keys: new Set(all.flatMap(jobKeys)) };
+  }, [openings, finderPage, hidden]);
   const taken = (o) => queuedUrls.has(urlOf(o)) || (!!takenRoles && takenRoles.has(roleKey(o.company, o.title)));
 
   const shown = useMemo(() => {
@@ -818,49 +631,8 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   const sources = useMemo(() => [...new Set(openings.flatMap((o) => o.sources || [o.source]))], [openings]);
   const hiddenCount = openings.filter((o) => hidden[o.id]).length;
 
-  // The job finder's Naukri jobs from the last week, per list, highest AI rating first. Ones
-  // you've taken (applied, in the pipeline) or skipped are left out.
-  const finder = useMemo(() => {
-    const out = {};
-    for (const p of PROFILES) {
-      // One card per job: a repost, or the same job found twice, is one job, shown as its
-      // best-rated copy. Skip or take any copy and the job is skipped or taken.
-      const groups = [];
-      const groupOf = new Map();
-      for (const o of naukri.list.filter((x) => (x.profile || "backend") === p.id).sort((a, b) => aiScore(b) - aiScore(a) || (b.postedTime || 0) - (a.postedTime || 0))) {
-        const keys = jobKeys(o);
-        let g = keys.map((k) => groupOf.get(k)).find(Boolean);
-        if (!g) {
-          g = { best: o, skipped: false, taken: false };
-          groups.push(g);
-        }
-        for (const k of keys) groupOf.set(k, g);
-        if (hidden[o.id] || dismissedUrls.has(urlOf(o))) g.skipped = true;
-        if (taken(o)) g.taken = true;
-      }
-      // The day's rank on this list (1 = best score), fixed whatever you skip or apply to: the top
-      // DAY_TOP are the list; the rest are under "Review the rest".
-      groups.forEach((g, i) => { g.best = { ...g.best, dayRank: i + 1 }; });
-      const inTop = (o) => o.dayRank <= DAY_TOP;
-      // Each account has a list for each application channel.
-      const live = groups.filter((g) => !g.skipped);
-      const part = (company) => {
-        const mine = live.filter((g) => (g.best.apply === "company") === company);
-        const open = mine.filter((g) => !g.taken).map((g) => g.best);
-        const matches = open.filter(inTop);
-        const review = open.length - matches.length;
-        const left = reviewFinder ? open.filter((o) => !inTop(o)) : matches;
-        return { found: mine.length, done: mine.length - open.length, rated: left.filter((o) => aiScore(o) > 0).length, review, list: left };
-      };
-      const naukriPart = part(false);
-      const sitePart = part(true);
-      out[p.id] = { naukri: naukriPart, company: sitePart, found: naukriPart.found + sitePart.found };
-    }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [naukri, hidden, queuedUrls, takenRoles, dismissedUrls, reviewFinder]);
-  const finderFound = finder.backend.found + finder.ai.found;
-  const mode = modePref || (finderFound ? "naukri" : "all");
+
+  const mode = modePref || "naukri";
   const setMode = (m) => {
     setModePref(m);
     writeMode(m);
@@ -868,7 +640,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
 
   // An error only blocks the tab when there's nothing to show; otherwise the
   // header says the refresh failed and the copy stays up.
-  if (error && !radar) {
+  if (mode !== "naukri" && error && !radar) {
     return (
       <div className={`${GLASS} rounded-lg p-8 text-center text-sm text-fg-subtle `}>
         {error === "not-found"
@@ -878,9 +650,9 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
       </div>
     );
   }
-  if (!radar) return <div className={`${GLASS} rounded-lg p-8 text-center text-sm text-fg-subtle`}>Loading openings…</div>;
+  if (mode !== "naukri" && !radar) return <div className={`${GLASS} rounded-lg p-8 text-center text-sm text-fg-subtle`}>Loading openings…</div>;
 
-  const s = radar.summary || {};
+  const s = radar?.summary || {};
   const toggle = (setter) => (k) => setter((prev) => ({ ...prev, [k]: !prev[k] }));
 
   // Deciding a card removes it from `shown`, so the batch refills from the next one.
@@ -936,7 +708,7 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
     url: urlOf(o),
     role: o.title,
     stage,
-    ...(o.finder === "naukri" ? { naukriAccount: o.profile || "backend" } : {}),
+    ...(o.finder === "naukri" && o.profile ? { naukriAccount: o.profile } : {}),
   });
 
   const apply = (o) => {
@@ -982,14 +754,22 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
     );
   };
 
+
+  const handled = o => {
+    if (o.skipped || dismissedUrls.has(urlOf(o))) return "Skipped";
+    if (queuedUrls.has(urlOf(o))) return "In pipeline";
+    if (o.applied) return "Already applied on Naukri";
+    return "";
+  };
+  const saved = naukri.all.filter(o => {
+    if (!request.day) return true;
+    const day = o.day || new Date((o.firstSeen || 0) + 90 * 60_000).toISOString().slice(0, 10);
+    return day === request.day;
+  });
   const modeSwitch = (
-    <div className={`${GLASS_TRACK} rounded-lg p-1 inline-flex gap-1 mb-3`}>
-      <Chip
-        on={mode === "naukri"}
-        onClick={() => setMode("naukri")}
-        title={`The Naukri job finder's top ${DAY_TOP} jobs of the day per list, by LLM score`}
-      >
-        ⭐ Naukri, today&apos;s top ({PROFILES.reduce((n, p) => n + finder[p.id].naukri.list.length + finder[p.id].company.list.length, 0)})
+    <div className={GLASS_TRACK + " rounded-lg p-1 inline-flex gap-1 mb-3"}>
+      <Chip on={mode === "naukri"} onClick={() => setMode("naukri")}>
+        Naukri ({saved.length}{finderPage.nextCursor ? "+" : ""})
       </Chip>
       <Chip on={mode === "all"} onClick={() => setMode("all")} title="Every opening the radar keeps (15 days)">
         📡 All openings ({shown.length})
@@ -998,155 +778,51 @@ export default function OpeningsTab({ finderExt, queuedUrls, takenRoles, dismiss
   );
 
   if (mode === "naukri") {
-    const lists = finder[profileTab] || finder.backend;
-    const reviewCount = PROFILES.reduce((n, p) => n + finder[p.id].naukri.review + finder[p.id].company.review, 0);
-    const toggleReview = () => {
-      if (!reviewFinder && !lists.naukri.review && !lists.company.review) {
-        const available = PROFILES.find(p => finder[p.id].naukri.review || finder[p.id].company.review);
-        if (available) setProfileTab(available.id);
-      }
-      setApplyTab(null);
-      setReviewFinder(v => !v);
+    const term = finderQuery.trim().toLowerCase();
+    const list = saved.filter(o => (includeHandled || !handled(o)) &&
+      [o.title, o.company, o.location, o.tags?.join?.(" "), o.snippet].join(" ").toLowerCase().includes(term));
+    const pages = Math.max(1, Math.ceil(list.length / BATCH));
+    const index = Math.min(finderIndex, pages - 1);
+    const visible = list.slice(index * BATCH, (index + 1) * BATCH);
+    const available = visible.filter(o => !handled(o));
+    const restart = day => {
+      setFinderIndex(0);
+      setRequest({ day, cursor: null });
     };
-    // Opens on "Apply on Naukri", or on the company-site list when that one is empty and this isn't.
-    const tabKey = applyTab || (lists.naukri.list.length === 0 && lists.company.list.length > 0 ? "company" : "naukri");
-    const cur = lists[tabKey];
-    const onSite = tabKey === "company";
-    const batchSize = onSite ? SITE_BATCH : NAUKRI_BATCH;
-    const visible = cur.list.slice(0, batchSize + extraFinderCards);
-    // When each browser's finder last sent to the database on this day.
-    const runs = Object.entries(naukri.runs || {}).filter(([, r]) => r?.receivedAt);
-    const sentLine = runs.length
-      ? ` · sent: ${runs.map(([k, r]) => `${k.replace(/-(both|backend|ai)$/, (_, sc) => ` (${SCOPE_TEXT[sc] || sc})`)} ${sentAt(r.receivedAt)}`).join(", ")}`
-      : naukriError
-        ? ` · couldn't load the finder's lists (${naukriError})`
-        : " · the job finder hasn't sent anything for this day yet";
-    // The job finder in this browser (finderBridge.js), when there is one.
-    let extLine = null;
-    if (finderExt?.present) {
-      extLine = finderExt.connected
-        ? `Job finder in this browser: connected, searches for ${SCOPE_TEXT[finderExt.scope] || SCOPE_TEXT.both}${finderExt.enabled ? "" : " (switched off in the extension)"}.`
-        : `Job finder in this browser: not connected${finderExt.error ? ` (${finderExt.error})` : ""}.`;
-    }
     return (
       <div>
         {modeSwitch}
-        <div className="mb-3">
-          <h2 className="text-lg font-semibold text-brand-fg">⭐ Naukri, top {DAY_TOP} of the day per list</h2>
-          <div className="text-xs text-fg-subtle">
-            {loading ? "Refreshing…" : error ? `Refresh failed (${error})` : loadedAt ? `Loaded ${minutesAgo(loadedAt)}` : ""}
-            {!loading && (
-              <button onClick={refresh} className="ml-1.5 font-semibold text-accent-fg hover:underline">
-                Refresh
-              </button>
-            )}
-            {sentLine}
-          </div>
-          <div className="text-xs text-fg-subtle">
-            The finder reads every Naukri listing posted in the last day, drops only those asking 2.5+ years (or under 2), a posted salary under 18 LPA, or an excluded company,
-            and sends every other job description to Groq with both profile summaries. The LLM scores it 1–100 for Backend and for AI; the job goes to the list it scores higher on.
-            Every job is stored in the database the moment its description is read; each day&apos;s scored jobs are ranked here, best first.
-
-          </div>
-          {extLine && (
-            <div className={`text-xs ${finderExt.connected ? "text-fg-subtle" : "text-warning-fg"}`}>{extLine}</div>
-          )}
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-lg font-semibold text-brand-fg">Saved Naukri openings</h2>
+          <button className="text-xs text-accent-fg hover:underline" onClick={() => { refresh(); restart(request.day); }}>Refresh</button>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 mb-3">
-          {naukri.days.length > 0 && (
-            <div className={`${GLASS_TRACK} rounded-lg p-1 inline-flex gap-1`}>
-              {naukri.days.map((d, i) => (
-                <Chip key={d.day} on={naukri.day === d.day} onClick={() => { setDayPick(d.day); setExtraFinderCards(0); }} title={`Jobs first seen on ${d.day} (the tracker day starts at 4 am IST)`}>
-                  {dayLabel(d.day, i)} · {d.jobs.length}
-                </Chip>
-              ))}
-            </div>
-          )}
-          <div className={`${GLASS_TRACK} rounded-lg p-1 inline-flex gap-1`}>
-            {PROFILES.map((p) => (
-              <Chip key={p.id} on={profileTab === p.id} onClick={() => setProfileTab(p.id)} title={p.hint}>
-                {p.label} · {finder[p.id].naukri.list.length} on Naukri · {finder[p.id].company.list.length} on company sites
-              </Chip>
-            ))}
-          </div>
-          <div className={`${GLASS_TRACK} rounded-lg p-1 inline-flex gap-1`}>
-            <Chip
-              on={!onSite}
-              onClick={() => setApplyTab("naukri")}
-              title="Jobs you apply to on Naukri, highest rating first"
-            >
-              Apply on Naukri · {lists.naukri.list.length}
-            </Chip>
-            <Chip on={onSite} onClick={() => setApplyTab("company")} title="Jobs whose Naukri page says “Apply on company site”: no Naukri limit, so all of them show, highest rating first">
-              Apply on company site · {lists.company.list.length}
-            </Chip>
-          </div>
-          <span className="text-xs text-fg-subtle">
-            {cur.done} taken · {cur.rated} rated
-          </span>
-          {(reviewCount > 0 || reviewFinder) && (
-            <button onClick={toggleReview} className="text-xs font-semibold text-accent-fg hover:underline">
-              {reviewFinder ? `Back to the top ${DAY_TOP}` : `Review the rest (${reviewCount})`}
-            </button>
-          )}
-          {hiddenCount > 0 && (
-            <button onClick={onUnhideAll} className="text-xs font-semibold text-accent-fg hover:underline">
-              Bring back {hiddenCount} skipped
-            </button>
-          )}
-          {!reviewFinder && cur.list.length > 0 && (
-            <button
-              onClick={() => addToApply(cur.list.slice(0, TOP_N), `${profileLabel(profileTab)} jobs`)}
-              title={`Put the ${Math.min(TOP_N, cur.list.length)} highest-rated jobs on this list (#1–#${Math.min(TOP_N, cur.list.length)}) in To Apply.${onSite ? " Apply on each company's site." : ` Apply to them from your ${profileLabel(profileTab)} Naukri account.`}`}
-              className="ml-auto inline-flex items-center gap-1 text-sm font-semibold px-3 py-1.5 rounded-lg bg-success hover:opacity-90 text-white"
-            >
-              <HiCheck className="w-4 h-4" /> Add top {Math.min(TOP_N, cur.list.length)} {profileLabel(profileTab)} to To Apply
-            </button>
-          )}
+        <p className="my-2 text-xs text-fg-subtle">
+          Each search covers three days. Saved listings stay here. {finderExt?.connected && "Finder connected. "}
+          {radar?.finderSummary?.receivedAt && "Last upload " + sentAt(radar.finderSummary.receivedAt) + "."}
+        </p>
+        <div className="flex flex-wrap items-center gap-3 my-3 text-sm">
+          <input type="search" aria-label="Search loaded openings" placeholder="Search loaded openings" value={finderQuery}
+            className="rounded-lg border border-line bg-surface px-3 py-2"
+            onChange={e => { setFinderQuery(e.target.value); setFinderIndex(0); }} />
+          <label title="The tracker day starts at 4 am IST">First found <input type="date" className="bg-surface rounded border border-line p-1"
+            value={request.day} onChange={e => { setFinderPage({ rows: [], nextCursor: null }); restart(e.target.value); }} /></label>
+          {request.day && <button className="text-accent-fg" onClick={() => restart("")}>All dates</button>}
+          <label><input type="checkbox" checked={includeHandled} onChange={e => { setIncludeHandled(e.target.checked); setFinderIndex(0); }} /> Include skipped, tracked and applied jobs</label>
+          {available.length > 0 && <button className="text-accent-fg" onClick={() => addToApply(available, "openings")}>Add {available.length} on this page to To Apply</button>}
+          {naukri.all.some(o => o.skipped) && <button className="text-accent-fg" onClick={onUnhideAll}>Bring back skipped jobs</button>}
         </div>
-
-        {extScope && profileTab !== extScope && (
-          <div className="mb-3 text-xs font-semibold text-warning-fg">
-            This browser&apos;s job finder searches for the {profileLabel(extScope)} list, so its Naukri account is probably your{" "}
-            {profileLabel(extScope)} one. Apply to these {profileLabel(profileTab)} jobs from your {profileLabel(profileTab)} account.
-          </div>
-        )}
-
-        {cur.list.length === 0 ? (
-          <div className={`${GLASS} rounded-lg p-8 text-center text-sm text-fg-subtle `}>
-            {cur.found
-              ? (reviewFinder ? `Nothing past the top ${DAY_TOP} on this list.` : "You've taken or skipped every job in this list's top for the day.")
-              : lists.found
-                ? onSite
-                  ? "No company-site jobs on this list right now: they're all applied on Naukri."
-                  : "No Naukri-apply jobs on this list right now: they're all applied on the company's site."
-              : "No scored jobs on this list for this day yet. The finder stores each job as it reads it and adds it here once Groq has scored it."}
-          </div>
-        ) : (
-          <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            <AnimatePresence initial={false} mode="popLayout">
-              {visible.map((o, i) => (
-                <motion.div
-                  key={o.id}
-                  layout
-                  initial={{ opacity: 0, scale: 0.96 }}
-                  animate={{ opacity: 1, scale: 1, transition: { duration: 0.2 } }}
-                  exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.15 } }}
-                >
-                  <FinderCard o={o} n={o.dayRank || i + 1} onSkip={() => skip(o)} onApplied={() => markApplied(o)} />
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        )}
-        {visible.length < cur.list.length && (
-          <div className="mt-3 text-center">
-            <button onClick={() => setExtraFinderCards(n => n + batchSize)} className="text-xs font-semibold text-accent-fg hover:underline">
-              Show {Math.min(batchSize, cur.list.length - visible.length)} more of {cur.list.length - visible.length}
-            </button>
-          </div>
-        )}
+        {finderError && <p role="alert" className="text-danger-fg">Could not load openings. {finderError} <button onClick={() => setRequest({ ...request })}>Retry</button></p>}
+        {finderLoading && <p>Loading saved openings…</p>}
+        {!finderLoading && !finderError && !visible.length && <p>No openings match the current view among the loaded listings.</p>}
+        {visible.length > 0 && <Pager page={index} pages={pages} from={index * BATCH + 1} to={index * BATCH + visible.length}
+          total={list.length} onPage={setFinderIndex} />}
+        <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+          {visible.map(o => <FinderCard key={o.id} o={o} handled={handled(o)} onSkip={() => skip(o)} onApply={() => apply(o)} onApplied={() => markApplied(o)} />)}
+        </div>
+        {finderPage.nextCursor && <button disabled={finderLoading} className="my-4 font-semibold text-accent-fg"
+          onClick={() => { setFinderIndex(Math.floor(list.length / BATCH)); setRequest({ ...request, cursor: finderPage.nextCursor }); }}>
+          Load older openings
+        </button>}
       </div>
     );
   }

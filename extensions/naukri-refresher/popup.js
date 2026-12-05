@@ -184,8 +184,7 @@ function renderJobs(j) {
   const line = $('jobsLine');
   if (!j || j.error) { line.textContent = 'Job finder not responding.'; line.className = 'small bad'; return; }
   const now = Date.now();
-  const kept = (j.daily && j.daily.kept) || {};
-  const today = `${kept.backend || 0} Backend · ${kept.ai || 0} AI today`;
+  const today = (j.daily.accepted || 0) + ' accepted today, ' + j.pending + ' waiting to sync';
   $('jobsEnabled').checked = j.settings.enabled;
   if (document.activeElement !== $('jobsScope')) $('jobsScope').value = j.settings.scope || 'both';
   const needsAccess = !j.access.naukri || !j.access.site;

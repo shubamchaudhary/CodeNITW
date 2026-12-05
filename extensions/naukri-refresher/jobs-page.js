@@ -1,8 +1,5 @@
 import { fmtWhen, istHM } from './lib.js';
 import { SITE_JOBS_URL } from './jobs-lib.js';
-import { SCORE_RULES } from './score-lib.js';
-
-const GROQ_MATCH = 'https://api.groq.com/*';
 
 const ext = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
@@ -14,42 +11,7 @@ const el = (tag, text, cls) => {
   return n;
 };
 
-let rateLoaded = false;
 let lowPayLoaded = false;
-
-/** The AI rating's card: on or off (and why), the keys, today's use, what waits. */
-function renderRating(s, now) {
-  const R = s.rating;
-  const line = $('rateLine');
-  line.className = R.on ? 'small ok' : 'small warn';
-  line.textContent = R.on
-    ? `On: ${(R.models || [R.model]).join(' + ')}, ${R.keys.length} key${R.keys.length === 1 ? '' : 's'}, up to ${R.calls} Groq calls a day in this browser.`
-    : `Off: ${R.why}.`;
-  $('keysSaved').textContent = R.keys.length ? `Saved: ${R.keys.length} key${R.keys.length === 1 ? '' : 's'} (${R.keys.join(', ')}).` : 'No keys saved.';
-  if (!rateLoaded) {
-    for (const n of s.rate.callsChoices) $('rateCalls').add(new Option(n ? String(n) : '0 (off)', String(n)));
-    rateLoaded = true;
-  }
-  if (document.activeElement !== $('rateCalls')) $('rateCalls').value = String(R.calls);
-  if (document.activeElement !== $('rateModel')) $('rateModel').value = (R.models || [R.model]).join(', ');
-  $('rateModel').placeholder = 'openai/gpt-oss-20b, qwen/qwen3.8-27b';
-  const t = R.today;
-  $('rateToday').textContent = t && t.calls
-    ? `Today: ${t.rated.backend || 0} Backend and ${t.rated.ai || 0} AI and ${t.rated.neither || 0} unrelated jobs rated in ${t.calls} calls, ${(t.tokens.input + t.tokens.output).toLocaleString()} tokens (${t.tokens.cached.toLocaleString()} of them cached).${t.fails ? ` ${t.fails} failed.` : ''}${t.last ? ` Last problem: ${t.last.msg}.` : ''}`
-    : 'Today: nothing rated yet.';
-  const keys = Object.entries((t && t.keys) || {});
-  $('rateKeys').textContent = keys.length ? `Per key today: ${keys.map(([h, k]) => `${h} ${k.calls} calls, ${k.ok} rated${k.last && k.last !== 'ok' ? ` (${k.last})` : ''}`).join(' · ')}` : '';
-  const last = R.last ? ` Last "Rate now" ${fmtWhen(R.last.t, now)} IST: ${R.last.rated} rated${R.last.note ? `, ${R.last.note}` : ''}.` : '';
-  $('rateQueue').textContent = `${R.queued} job${R.queued === 1 ? '' : 's'} wait for a rating.${R.retryAt ? ` Next rating attempt ${fmtWhen(R.retryAt, now)} IST.` : ''}${last} ${R.ratedKept} ratings from the last 3 days are kept, so a job seen again isn't rated twice.`;
-  const res = $('rateResumes');
-  res.className = R.resumes ? 'small muted' : 'small warn';
-  res.textContent = R.resumes
-    ? 'The summaries below are included with each job description.'
-    : 'Your resumes aren\'t in the extension yet. Run: node extensions/naukri-refresher-dev/make-job-profile.mjs (it writes resume.local.json next to the extension, which git ignores), then reload the extension.';
-  $('rateNow').disabled = s.running || !R.on;
-  $('rubric').textContent = [SCORE_RULES, ...(R.resumes ? ['BACKEND SUMMARY', R.resumes.backend, 'AI SUMMARY', R.resumes.ai] : [])].join('\n\n');
-}
-
 function renderLowPay(s) {
   if (lowPayLoaded) return;
   $('lowPay').value = s.lowPay.names.join('\n');
@@ -79,22 +41,16 @@ function render(s) {
   const now = Date.now();
   $('halted').hidden = !s.halted;
   if (s.halted) $('haltedMsg').textContent = s.halted.msg || s.halted.short;
+  $('sAccepted').textContent = s.daily.accepted || 0;
+  $('sPending').textContent = s.pending;
   siteLine(s, now);
-  const kept = (s.daily && s.daily.kept) || {};
-  $('sBackend').textContent = kept.backend || 0;
-  $('sAi').textContent = kept.ai || 0;
-  $('sRead').textContent = (s.daily && s.daily.read) || 0;
-  $('sJds').textContent = (s.daily && s.daily.jds) || 0;
+  $('sRead').textContent = s.daily.read || 0;
   $('sPages').textContent = (s.daily && s.daily.pages) || 0;
   $('sSent').textContent = (s.daily && s.daily.uploaded) || 0;
   if (document.activeElement !== $('scope')) $('scope').value = s.settings.scope;
   $('scopeSearches').textContent = `This browser searches: ${s.searches.join(' · ')}.`;
   let next = s.settings.enabled ? (s.plan ? `Next run ${fmtWhen(s.plan.at, now)} IST.` : '') : 'The finder is off (switch it on in the popup); "Find jobs now" still works.';
   if (s.running) next = s.resting ? `Resting until ${fmtWhen(s.resting.until, now)} IST, then part ${s.resting.part} of this run.` : 'Running now…';
-  if (s.queued) next += ` ${s.queued} job pages wait to be read.`;
-  if (s.removing) next += ` ${s.removing} jobs wait to come off your site.`;
-  next += ` It remembers ${s.judged} jobs it judged in the last 3 days, and skips them.`;
-  if (s.startedOver) next += ` Started over ${fmtWhen(s.startedOver, now)} IST.`;
   if (s.pending) next += ` ${s.pending} kept jobs wait to be sent.`;
   $('nextLine').textContent = next;
   const w = s.sweep;
@@ -105,10 +61,8 @@ function render(s) {
   $('now').disabled = s.running || !s.settings.hasToken || !!s.halted;
   // A run that died keeps the page on "Running now…" for up to 90 minutes: Unlock clears it.
   $('unlock').hidden = !s.running;
-  $('startOver').disabled = s.running || !s.settings.hasToken || !!s.halted;
   $('token').placeholder = s.settings.hasToken ? 'Saved (paste a new one to replace it)' : 'Paste the token';
 
-  renderRating(s, now);
   renderLowPay(s);
   chips($('reasons'), s.reasons, 'Nothing yet.');
 
@@ -131,20 +85,11 @@ function render(s) {
   }
 
   const R = s.rules;
-  const L = s.limits;
-  const rules = $('rules');
-  rules.replaceChildren();
-  const of = (p) => s.allSearches.filter((x) => x.profile === p).map((x) => x.k).join(' · ');
-  for (const t of [
-    `Every listing, not a sample: once a day, around 17:00 IST, a run reads every page of every search (up to ${L.pagesPerSearch} pages each), one page of each search in turn. It works in stretches of up to ${L.runMinutes} minutes with ${L.restMin}-minute rests (up to ${L.stretches} stretches) until every search is read to the end; where it stops, the next run carries on. At most ${L.pagesPerDay} pages and ${L.jdPerDay} job pages a day.`,
-    'No job twice: a listing it judged in the last 3 days is skipped by its id, so no JD is opened twice and nothing is scored twice.',
-    `Searches Naukri's listings of the last 1 day. The only rules before the LLM: an experience range reaching 2 years with a minimum below ${R.maxMinYears} (unknown experience goes to Groq), a posted salary reaching ${R.minPayL} LPA (hidden pay goes to Groq), and your excluded companies. Applied and closed jobs are skipped.`,
-    'Groq scores every other job 1–100 for Backend and for AI; the job goes to the list it scores higher on. Every job is saved to your site\'s database when its JD is read, and again with its scores. Your site shows the top 200 of each day per list.',
-    `Backend searches: ${of('backend')}.`,
-    `AI searches: ${of('ai')}.`,
-  ]) rules.append(el('li', t));
+  $('rules').replaceChildren(
+    el('li', 'Each sweep searches the last three days. Saved openings stay in your tracker.'),
+    el('li', 'Experience must start below ' + R.maxMinYears + ' years and reach 2 years. A stated salary ceiling must reach ' + R.minPayL + ' LPA. Missing experience or pay is accepted.')
+  );
   $('sample').textContent = s.sample ? JSON.stringify(s.sample, null, 2) : 'Nothing read yet.';
-  $('jdSample').textContent = s.jdSample ? JSON.stringify(s.jdSample, null, 2) : 'Nothing read yet.';
 }
 
 async function refresh() {
@@ -173,49 +118,6 @@ $('test').addEventListener('click', async () => {
   showToken(r.ok ? 'ok' : 'err', r.ok ? 'Your site accepts the token and knows the job finder.' : `${r.msg || r.short}.`);
 });
 $('scope').addEventListener('change', async (e) => { await send('jobsSave', { patch: { scope: e.target.value } }); refresh(); });
-function showKeys(cls, text) {
-  const o = $('keysOut');
-  o.hidden = false;
-  o.className = `out ${cls}`;
-  o.textContent = text;
-}
-$('saveKeys').addEventListener('click', async () => {
-  const typed = $('groqKeys').value.trim();
-  if (!typed) return showKeys('warn', 'Paste your keys first.');
-  // Asked right away, while this click still counts as yours (Firefox needs it; Chrome and Edge already allow it).
-  const granted = ext.permissions.request({ origins: [GROQ_MATCH] }).catch(() => false);
-  const s = await send('jobsSave', { patch: { groqKeys: typed } });
-  $('groqKeys').value = '';
-  if (s.error) return showKeys('err', `Not saved: ${s.error}.`);
-  const n = s.rating.keys.length;
-  showKeys((await granted) ? 'ok' : 'warn', (await granted)
-    ? `Saved ${n} key${n === 1 ? '' : 's'}. "Check keys" tries each one.`
-    : `Saved ${n} key${n === 1 ? '' : 's'}, but this browser hasn't allowed api.groq.com yet: press Save keys again and allow it.`);
-  refresh();
-});
-$('checkKeys').addEventListener('click', async () => {
-  showKeys('muted', 'Asking Groq about each key…');
-  const r = await send('jobsKeyCheck');
-  const each = (r.keys || []).map((k) => `${k.hint}: ${k.msg}`).join(' · ');
-  showKeys(r.ok ? 'ok' : 'err', `${r.short}.${each ? ` ${each}.` : ''}`);
-});
-$('dropKeys').addEventListener('click', async () => {
-  await send('jobsSave', { patch: { groqKeys: [] } });
-  showKeys('muted', 'Keys removed from this browser.');
-  refresh();
-});
-$('rateNow').addEventListener('click', async () => {
-  $('rateNow').disabled = true;
-  const r = await send('jobsRateNow');
-  showKeys(r.result.kind === 'started' ? 'ok' : 'warn', r.result.kind === 'started' ? 'Rating the jobs that wait; this page follows it.' : 'Busy: a finder run is on. It rates as it goes.');
-  refresh();
-});
-$('saveModel').addEventListener('click', async () => {
-  await send('jobsSave', { patch: { rateModels: $('rateModel').value.split(/[\s,]+/).map((m) => m.trim()).filter(Boolean) } });
-  showKeys('muted', `Model saved ${istHM(Date.now())}.`);
-  refresh();
-});
-$('rateCalls').addEventListener('change', async (e) => { await send('jobsSave', { patch: { rateCalls: Number(e.target.value) } }); refresh(); });
 $('saveLowPay').addEventListener('click', async () => {
   const names = $('lowPay').value.split(/\n|,/).map((x) => x.trim()).filter(Boolean);
   const s = await send('jobsSave', { patch: { lowPay: names } });
@@ -232,24 +134,7 @@ $('unlock').addEventListener('click', async () => {
   if (r.result && r.result.kind === 'busy') window.alert('A run is going in this browser right now: wait for it to end.');
   refresh();
 });
-$('rescan').addEventListener('click', async () => { await send('jobsRescan'); refresh(); });
-$('startOver').addEventListener('click', async () => {
-  const ok = window.confirm('Start fresh?\n\nYour site deletes every job the finder put there, on both lists (the radar\'s own openings stay).'
-    + ' This browser forgets everything it read, and every rating, and reads and rates every listing of the last day again, now, until it is done.'
-    + ' Your other browser starts fresh at its next run. (The Groq calls this takes count toward the day\'s cap.)');
-  if (!ok) return;
-  const o = $('startOut');
-  o.hidden = false;
-  o.className = 'out muted';
-  o.textContent = 'Asking your site to delete the finder\'s jobs…';
-  const r = await send('jobsStartOver');
-  const res = r.result || {};
-  o.className = `out ${res.kind === 'started' ? 'ok' : 'err'}`;
-  o.textContent = res.kind === 'started'
-    ? `Started fresh: your site deleted ${res.deleted} jobs. Reading every listing of the last day again; this page follows it. On your site, press Refresh in Openings.`
-    : res.kind === 'busy' ? 'A run is on: try again when it ends.' : `Not started fresh: ${res.short}.`;
-  refresh();
-});
+$('rescan').addEventListener('click', async () => { await send('jobsRescan'); await send('jobsNow'); refresh(); });
 $('resume').addEventListener('click', async () => { await send('jobsResume'); refresh(); });
 
 refresh();
