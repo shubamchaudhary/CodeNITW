@@ -36,7 +36,7 @@ import {
   setRevised,
   REVISE_DAYS,
 } from "../../Data/planStore";
-import { fmtClock, playSound, unloggedSec, pomoCard, usePomo, planItemPath } from "../../Data/pomo";
+import { fmtClock, playSound, unloggedSec, pomoCard, usePomo, planItemPath, buildSessions } from "../../Data/pomo";
 import { CORE_STACK_TOPICS, DSA_PROBLEMS, getDsaProblem } from "../../Data/catalog";
 const LegacyInterviewDetail = lazy(() => import("./LegacyInterviewDetail"));
 import { demoPlan } from "../../Data/planDemo";
