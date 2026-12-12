@@ -1,13 +1,12 @@
-**Stage 1 of 6: the business problem.** Before any code: what problem the drug-safety industry has, what TheragenX sells to solve it, and exactly what their email asked you to build, file by file. Read this first; every design decision in later stages traces back to something on this page. About 25 minutes.
+**Stage 1 of 5: the business problem.** Before any code: what problem the drug-safety industry has, what TheragenX sells to solve it, and exactly what their email asked you to build, file by file. Read this first; every design decision in later stages traces back to something on this page. About 25 minutes.
 
 | Stage | Page | You will be able to... |
 |---|---|---|
 | 1 | **The business problem** (this page) | explain the industry, the company and the assignment without notes |
-| 2 | The approach | rebuild the solution from the problem, one piece at a time |
-| 3 | The final design | draw the system and walk any request end to end |
-| 4 | How the code works | open any file and say what it does and why |
-| 5 | Everything else | answer detail questions: the screen, formats, settings, errors |
-| 6 | Interview prep and mocks | run the 60-minute session and survive the hard questions |
+| 2 | One request, end to end | follow one report from text file to signature, and say what each file does and why |
+| 3 | The high-level design | draw the system, the other paths, the trade-offs, and answer design follow-ups |
+| 4 | Low-level design and everything else | name the classes and design patterns, and look up any detail |
+| 5 | Interview prep and mocks | run the 60-minute session and survive the hard questions |
 
 Every fact about the assignment comes from the brief (`ASSIGNMENT.md`) and the files in your repository `TheragenX-Assisment`. Facts about TheragenX the company come from its public website, theragenx.com, read on 2026-12-03; numbers they publish are **vendor claims** and are labelled so.
 
@@ -237,11 +236,11 @@ Sixty minutes, screen shared, your AI tools allowed. You walk them through the c
 1. **a new document**: process an unseen report live, end to end;
 2. **a small catalog change**: they edit the catalog (add a field, tighten a rule) and watch what happens.
 
-Stage 6 rehearses both, minute by minute.
+Stage 5 rehearses both, minute by minute.
 
 ## 7. Reading the brief like an engineer
 
-Each sentence of the brief hides a requirement. This is the bridge to stage 2.
+Each sentence of the brief hides a requirement. Stage 2 shows each of these in action on one real report.
 
 | The brief says | What it really forces |
 |---|---|
